@@ -17,9 +17,11 @@ import {
   fuzzyIpSimilarity,
 } from '../src/index.js';
 import { resolveConfig } from '../src/config.js';
-import { evaluateFlags } from '../src/audit.js';
+import { evaluateFlags, hasTamperFlag } from '../src/audit.js';
+import { buildIpShingles, expandIpv6 } from '../src/fuzzy-ip.js';
 import { toBase64Url, fromBase64Url, sliceHash } from '../src/crypto.js';
 import { normalizeGeo, probeNetwork } from '../src/probes/network.js';
+import { probeEnv } from '../src/probes/env.js';
 import { minifyJs } from '../scripts/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -205,7 +207,7 @@ test('network: normalizeGeo and transformGeo handle flat JSON, ipwho.is, freeipa
   }
 });
 
-test('fuzzyIpSimilarity: exact IP, subnet overlap, IPv6 /64, and CGNAT penalty', () => {
+test('fuzzyIpSimilarity: exact IP, subnet overlap, IPv6 /64 expansion, and CGNAT penalty', () => {
   const a = makePayload();
   const resExact = fuzzyIpSimilarity(a, makePayload());
   assert.equal(resExact.exactIp, true);
@@ -222,12 +224,28 @@ test('fuzzyIpSimilarity: exact IP, subnet overlap, IPv6 /64, and CGNAT penalty',
   assert.ok(resSubnet.rawSimilarity > 0.35 && resSubnet.rawSimilarity < 0.7);
   assert.equal(resSubnet.matchType, 'subnet_overlap');
 
-  const v6a = makePayload({ ipv6: '2001:db8:abcd:0012::1' });
-  const v6b = makePayload({ ipv6: '2001:db8:abcd:0012::99', ipv4: '203.0.113.1' });
-  assert.equal(fuzzyIpSimilarity(v6a, v6b).matchType, 'ipv6_64');
+  // Compressed IPv6 zero expansion & canonical shingles (never double '::')
+  assert.deepEqual(expandIpv6('2001:db8::1'), ['2001', '0db8', '0000', '0000', '0000', '0000', '0000', '0001']);
+  const shingles = buildIpShingles({ ipv6: '2001:db8::1' });
+  const v6Shingle = shingles.find(([k]) => k.startsWith('v6_64:'));
+  assert.equal(v6Shingle[0], 'v6_64:2001:0db8:0000:0000::/64');
+  assert.ok(!v6Shingle[0].includes('::1::'));
+
+  const v6a = makePayload({ ipv6: '2001:db8::1' });
+  const v6b = makePayload({ ipv6: '2001:0db8:0000:0000::2', ipv4: '203.0.113.1' });
+  const v6Match = fuzzyIpSimilarity(v6a, v6b);
+  assert.equal(v6Match.matchType, 'ipv6_64');
+  assert.equal(v6Match.score, 1);
+  assert.equal(v6Match.penalty, 1);
+
+  // IPv6 /64 must respect CGNAT / VPN damping penalty
+  const v6Mob = fuzzyIpSimilarity(v6a, makePayload({ ipv6: '2001:db8::9', ipv4: '203.0.113.1', mobIp: true }));
+  assert.equal(v6Mob.matchType, 'ipv6_64');
+  assert.equal(v6Mob.penalty, 0.55);
+  assert.equal(v6Mob.score, 0.55);
 });
 
-test('compare: same hardware, noised fallback, subset language overlap, and single-en hotspot guard', () => {
+test('compare: same hardware, noised fallback, cross-browser fuzzy codec, low-entropy guard, and hotspot', () => {
   const pc = makePayload({ blng: ['ru', 'en', 'kk', 'zh'] });
   const pcSame = makePayload({ blng: ['ru', 'en', 'kk', 'zh'] });
   const exact = compare(pc, pcSame);
@@ -239,6 +257,42 @@ test('compare: same hardware, noised fallback, subset language overlap, and sing
   const cmpNoised = compare(pc, noised);
   assert.equal(cmpNoised.hardware.verdict, 'likely_same_noised');
   assert.ok(cmpNoised.hardware.score >= 60);
+
+  // Cross-browser 1-digit media codec difference must stay high (not crater by -60)
+  const fx = makePayload({
+    sil: 'SIL-DIFF1111-DIFF2222',
+    hwc: 'HWC-DIFF3333',
+    mc: '333233333333',
+    aud: '48000/6',
+  });
+  const cmpCross = compare(pc, fx);
+  assert.ok(cmpCross.hardware.score >= 70, `Expected >= 70 for 1-digit codec diff, got ${cmpCross.hardware.score}`);
+  assert.equal(cmpCross.hardware.verdict, 'likely_same_noised');
+
+  // Degenerate all-unavailable profiles must NOT claim 100/100 same_device
+  const emptyA = makePayload({ gls: 'DISABLED', glp: 'disabled', mc: 'unsupported', aud: '0/0' });
+  const emptyB = makePayload({ gls: 'DISABLED', glp: 'disabled', mc: 'unsupported', aud: '0/0' });
+  const cmpEmpty = compare(emptyA, emptyB);
+  assert.ok(cmpEmpty.hardware.score <= 40, `Expected <= 40 for empty profiles, got ${cmpEmpty.hardware.score}`);
+  assert.equal(cmpEmpty.hardware.verdict, 'different');
+
+  // Mobile CGNAT + mismatched Cloudflare colo clock jitter must not penalize hardware score
+  const mobA = makePayload({ mobIp: true, colo: 'AKX', clkOff: 919 });
+  const mobB = makePayload({ mobIp: true, colo: 'NQZ', clkOff: 75 });
+  const cmpMobClk = compare(mobA, mobB);
+  assert.equal(cmpMobClk.hardware.score, 100);
+  assert.equal(cmpMobClk.hardware.clockDiffMs, 844);
+
+  // Shared low-entropy hwc alone with mismatched mc & glp must NOT be likely_same_noised
+  const diffLaptop = makePayload({
+    sil: 'SIL-OTHER-9999',
+    hwc: pc.hwc,
+    mc: '300000000000',
+    glp: 'deadbeef',
+    glpr: 'cafebabe',
+    gls: '99999999:88888888',
+  });
+  assert.equal(compare(pc, diffLaptop).hardware.verdict, 'different');
 
   const phone = makePayload({
     sil: 'SIL-PHONE111-PHONE222',
@@ -256,6 +310,11 @@ test('compare: same hardware, noised fallback, subset language overlap, and sing
   assert.equal(cmpHotspot.link.hotspotBoost, true);
   assert.equal(cmpHotspot.link.verdict, 'linked');
   assert.ok(cmpHotspot.link.score >= 72);
+
+  // Rare languages are opt-in (empty by default)
+  assert.deepEqual(cmpHotspot.link.rareSharedLanguages, []);
+  const cmpRare = compare(pc, phone, { rareLanguages: ['ru'] });
+  assert.deepEqual(cmpRare.link.rareSharedLanguages, ['ru']);
 
   const singleEnStranger = makePayload({
     sil: 'SIL-STRANGER-1111',
@@ -290,10 +349,111 @@ test('compare: same hardware, noised fallback, subset language overlap, and sing
   assert.equal(compare(encodeToken(pc), encodeToken(pcSame)).hardware.score, 100);
 });
 
-test('audit: detects noise, hooks, worker leaks, STUN leaks, and GPU string lies', () => {
+test('network: MOBILE_ISP_RE word boundaries prevent false positives on Interactive Broadband', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        ip: '198.51.100.77',
+        isp: 'Interactive Broadband LLC',
+      }),
+    });
+    const cfg = resolveConfig({
+      network: { endpoints: { geoPrimary: 'https://custom.example/geo' } },
+    });
+    const res1 = await probeNetwork(cfg.network);
+    assert.equal(res1.isMobile, false);
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        ip: '198.51.100.78',
+        isp: 'Activ Mobile Telecom',
+      }),
+    });
+    const res2 = await probeNetwork(cfg.network);
+    assert.equal(res2.isMobile, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('network: probeCloudflareTrace stays within network.timeout budget', async () => {
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(resolve, calls === 1 ? 260 : 500);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(t);
+        reject(new Error('ABORTED'));
+      });
+    });
+    return {
+      ok: true,
+      text: async () => 'ip=198.51.100.1\ncolo=ALA\nloc=KZ\nts=1700000000.0\nwarp=off\n',
+    };
+  };
+  try {
+    const start = Date.now();
+    const cfg = resolveConfig({
+      network: {
+        timeout: 350,
+        endpoints: { cloudflareTrace: 'https://cf.example/cdn-cgi/trace' },
+      },
+    });
+    const res = await probeNetwork(cfg.network);
+    const elapsed = Date.now() - start;
+    assert.equal(res.colo, 'ALA');
+    // Second ping has <200ms remaining, so it must be skipped rather than exceeding network.timeout
+    assert.equal(calls, 1);
+    assert.ok(elapsed < 600, `Expected < 600ms, got ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('env: uaClass accurately distinguishes Safari, Chrome, Firefox, and Mobile', () => {
+  const origWindow = globalThis.window;
+  const origDoc = globalThis.document;
+  const origNav = globalThis.navigator;
+  const origScreen = globalThis.screen;
+  const setUa = (userAgent) => {
+    Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 2, matchMedia: () => ({ matches: false }) }, configurable: true });
+    Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+    Object.defineProperty(globalThis, 'navigator', { value: { userAgent, languages: ['en-US'] }, configurable: true });
+    Object.defineProperty(globalThis, 'screen', { value: { width: 1440, height: 900, availHeight: 875, colorDepth: 24 }, configurable: true });
+  };
+  try {
+    setUa('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15');
+    assert.equal(probeEnv().uaClass, 'Desktop/Safari');
+
+    setUa('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1');
+    assert.equal(probeEnv().uaClass, 'Mobile/Safari');
+
+    setUa('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0');
+    assert.equal(probeEnv().uaClass, 'Desktop/Edge');
+
+    setUa('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0');
+    assert.equal(probeEnv().uaClass, 'Desktop/Firefox');
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+    if (origDoc === undefined) delete globalThis.document;
+    else Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true });
+    if (origScreen === undefined) delete globalThis.screen;
+    else Object.defineProperty(globalThis, 'screen', { value: origScreen, configurable: true });
+  }
+});
+
+test('audit: detects noise, hooks, worker leaks, IPv4/IPv6 STUN leaks, GPU string lies, and hasTamperFlag', () => {
   const flags = evaluateFlags({
     traps: { c2dNoise: true, c2dBlocked: false, c2dSolidDev: 14, glNoise: true, glBlocked: false, glSemiColors: 5, hookTamper: true },
-    net: { ipv4: '198.51.100.1', isMobile: true, isProxy: true },
+    net: { ipv4: '198.51.100.1', ipv6: null, isMobile: true, isProxy: true },
     stun: { blocked: false, srflxIps: ['203.0.113.9'] },
     worker: { supported: true, mismatches: ['cores', 'tz'] },
     webgl: { unmaskedRenderer: 'Intel HD Graphics 400', params: { MAX_TEXTURE_SIZE: 16384 } },
@@ -315,18 +475,85 @@ test('audit: detects noise, hooks, worker leaks, STUN leaks, and GPU string lies
   ]) {
     assert.ok(codes.has(expected), `Missing flag ${expected}`);
   }
+  assert.equal(hasTamperFlag(flags), true);
+
+  // Worker mismatch alone must mark tampered = true
+  const workerOnly = evaluateFlags({
+    traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+    net: { ipv4: null, ipv6: null, isMobile: false, isProxy: false },
+    stun: { blocked: false, srflxIps: [] },
+    worker: { supported: true, mismatches: ['cores'] },
+    webgl: { unmaskedRenderer: '', params: {} },
+    media: '333333333333',
+    audio: { blocked: false, noiseDetected: false },
+  });
+  assert.equal(hasTamperFlag(workerOnly), true);
+
+  // Network-only flags must NOT mark tampered = true
+  const netOnly = evaluateFlags({
+    traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+    net: { ipv4: '198.51.100.1', ipv6: null, isMobile: true, isProxy: true },
+    stun: { blocked: false, srflxIps: ['198.51.100.1'] },
+    worker: { supported: true, mismatches: [] },
+    webgl: { unmaskedRenderer: '', params: {} },
+    media: '333333333333',
+    audio: { blocked: false, noiseDetected: false },
+  });
+  assert.equal(hasTamperFlag(netOnly), false);
+
+  // Cross-family IPv6 STUN leak when HTTP is IPv4-only
+  const v6LeakFlags = evaluateFlags({
+    traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+    net: { ipv4: '198.51.100.1', ipv6: null, isMobile: false, isProxy: false },
+    stun: { blocked: false, srflxIps: ['198.51.100.1', '2001:db8::42'] },
+    worker: { supported: true, mismatches: [] },
+    webgl: { unmaskedRenderer: '', params: {} },
+    media: '333333333333',
+    audio: { blocked: false, noiseDetected: false },
+  });
+  assert.ok(v6LeakFlags.some((f) => f.code === 'STUN_IP_LEAK'));
+  assert.equal(hasTamperFlag(v6LeakFlags), true);
+
+  // Link-local fe80:: must NOT trigger IPv6 STUN leak
+  const linkLocalFlags = evaluateFlags({
+    traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+    net: { ipv4: '198.51.100.1', ipv6: null, isMobile: false, isProxy: false },
+    stun: { blocked: false, srflxIps: ['198.51.100.1', 'fe80::1'] },
+    worker: { supported: true, mismatches: [] },
+    webgl: { unmaskedRenderer: '', params: {} },
+    media: '333333333333',
+    audio: { blocked: false, noiseDetected: false },
+  });
+  assert.equal(linkLocalFlags.some((f) => f.code === 'STUN_IP_LEAK'), false);
+
+  // Broadened GPU spoof regex catches legacy GeForce/Radeon strings
+  const gpuSpoof = evaluateFlags({
+    traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+    net: { ipv4: null, ipv6: null, isMobile: false, isProxy: false },
+    stun: { blocked: false, srflxIps: [] },
+    worker: { supported: true, mismatches: [] },
+    webgl: { unmaskedRenderer: 'NVIDIA GeForce GT 610', params: { MAX_TEXTURE_SIZE: 16384 } },
+    media: '333333333333',
+    audio: { blocked: false, noiseDetected: false },
+  });
+  assert.ok(gpuSpoof.some((f) => f.code === 'GPU_STRING_SPOOF'));
 });
 
-test('scan & createGlance: webgl:false scores 100 while blocked WebGL scores 93', async () => {
-  const glanceDisabledGl = createGlance({ network: false, webrtc: false, webgl: false, cacheBenchmark: false });
+test('scan & createGlance: cacheBenchmark defaults off and unavailable Node profiles are low-entropy', async () => {
+  const glanceDisabledGl = createGlance({ network: false, webrtc: false, webgl: false });
   const resDisabled = await glanceDisabledGl.scan();
   assert.equal(resDisabled.payload.gls, 'DISABLED');
-  assert.equal(glanceDisabledGl.compare(resDisabled, resDisabled.token).hardware.score, 100);
+  assert.equal(resDisabled.signals.cpu.cache.runs, 0);
+  const cmpDisabled = glanceDisabledGl.compare(resDisabled, resDisabled.token);
+  assert.ok(cmpDisabled.hardware.score <= 40);
+  assert.equal(cmpDisabled.hardware.verdict, 'different');
 
-  const glanceEnabledGl = createGlance({ network: false, webrtc: false, webgl: true, cacheBenchmark: false });
+  const glanceEnabledGl = createGlance({ network: false, webrtc: false, webgl: true });
   const resBlocked = await glanceEnabledGl.scan();
   assert.equal(resBlocked.payload.gls, 'BLOCKED');
-  assert.equal(glanceEnabledGl.compare(resBlocked, resBlocked.token).hardware.score, 93);
+  const cmpBlocked = glanceEnabledGl.compare(resBlocked, resBlocked.token);
+  assert.ok(cmpBlocked.hardware.score <= 40);
+  assert.equal(cmpBlocked.hardware.verdict, 'different');
 });
 
 test('minifier: distinguishes division after parens/brackets from RegExp literals', () => {
@@ -351,9 +578,12 @@ test('dist bundles: ESM, CJS, UMD, minified CDN bundle, and d.ts all work', asyn
   const esmRes = await esm.scan({ network: false, webrtc: false, webgl: false, cacheBenchmark: false });
   assert.ok(esmRes.token.startsWith('GFP1.'));
 
+  const refToken = esm.encodeToken(makePayload());
+
   const require = createRequire(import.meta.url);
   const cjs = require(path.join(ROOT, 'dist/glance-fp.cjs'));
-  assert.equal(cjs.compare(esmRes.token, esmRes.token).hardware.score, 100);
+  assert.equal(cjs.compare(refToken, refToken).hardware.score, 100);
+  assert.equal(cjs.compare(esmRes.token, esmRes.token).hardware.verdict, 'different');
 
   const minCode = fs.readFileSync(path.join(ROOT, 'dist/glance-fp.min.js'), 'utf8');
   const sandbox = {
@@ -366,5 +596,7 @@ test('dist bundles: ESM, CJS, UMD, minified CDN bundle, and d.ts all work', asyn
 
   assert.ok(sandbox.GlanceFP, 'GlanceFP global must be exposed');
   const minRes = await sandbox.GlanceFP.scan({ network: false, webrtc: false, webgl: false, cacheBenchmark: false });
-  assert.equal(sandbox.GlanceFP.compare(minRes, minRes.token).hardware.score, 100);
+  assert.ok(minRes.token.startsWith('GFP1.'));
+  assert.equal(sandbox.GlanceFP.compare(refToken, refToken).hardware.score, 100);
+  assert.equal(sandbox.GlanceFP.compare(minRes, minRes.token).hardware.verdict, 'different');
 });
