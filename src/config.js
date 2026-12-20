@@ -4,7 +4,7 @@
 export const DEFAULT_CONFIG = Object.freeze({
   timeout: 3000,
   tokenPrefix: 'GFP1',
-  cacheBenchmark: true,
+  cacheBenchmark: false,
   worker: true,
   webgl: true,
   media: true,
@@ -27,7 +27,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   },
   compare: {
-    rareLanguages: ['zh', 'ja', 'ko', 'uk', 'de', 'fr', 'tr', 'ar', 'es'],
+    rareLanguages: [],
     cgnatPenalty: 0.55,
     hotspotWindowSec: 300,
     recentWindowSec: 1800,

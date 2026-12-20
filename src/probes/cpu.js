@@ -62,7 +62,7 @@ function measureCacheHierarchy() {
  * Probes CPU ISA (via IEEE-754 NaN sign bit), WASM SIMD FMA support, core count,
  * and optional L1/L2/L3 cache latency ratios.
  */
-export function probeCPU({ cacheBenchmark = true } = {}) {
+export function probeCPU({ cacheBenchmark = false } = {}) {
   const f32 = new Float32Array(1);
   f32[0] = Infinity - Infinity;
   const nanByte = new Uint8Array(f32.buffer)[3];
