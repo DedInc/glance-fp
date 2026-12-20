@@ -5,17 +5,34 @@ import { DEFAULT_CONFIG } from './config.js';
 
 const NON_CLEAN_GLS = new Set(['NOISED', 'BLOCKED', 'DISABLED', 'ERR']);
 const VALID_MEDIA_RE = /^[0-3x]{12}$/;
+const VALID_WGC_RE = /^[a-f0-9]{8}(?::[a-f0-9]{8}){2}$/i;
+const HEVC_INDICES = [1, 5, 8, 10];
+const HEVC_INDEX_SET = new Set(HEVC_INDICES);
 
 function isValidMedia(mc) {
   return typeof mc === 'string' && VALID_MEDIA_RE.test(mc);
 }
 
+function normalizeWgc(wgc) {
+  return typeof wgc === 'string' && VALID_WGC_RE.test(wgc) ? wgc.toLowerCase() : null;
+}
+
+function hasOneSidedHevcDrop(a, b) {
+  const aAllZero = HEVC_INDICES.every((i) => a[i] === '0');
+  const bAllZero = HEVC_INDICES.every((i) => b[i] === '0');
+  if (aAllZero === bAllZero) return false;
+  const other = aAllZero ? b : a;
+  return HEVC_INDICES.some((i) => other[i] === '1' || other[i] === '2' || other[i] === '3');
+}
+
 function mediaSimilarity(a, b) {
   if (!isValidMedia(a) || !isValidMedia(b)) return 0;
   if (a === b) return 1;
+  const skipHevc = hasOneSidedHevcDrop(a, b);
   let score = 0;
   let valid = 0;
   for (let i = 0; i < 12; i++) {
+    if (skipHevc && HEVC_INDEX_SET.has(i)) continue;
     const ca = a[i];
     const cb = b[i];
     if (ca === 'x' && cb === 'x') continue;
@@ -95,6 +112,10 @@ export function compare(localInput, remoteInput, options = {}) {
 
   const exactSilicon = local.sil === remote.sil;
   const exactHardwareCore = local.hwc === remote.hwc;
+  const localWgc = normalizeWgc(local.wgc);
+  const remoteWgc = normalizeWgc(remote.wgc);
+  const gpuSiliconMatch = localWgc !== null && localWgc === remoteWgc;
+  const sameSilicon = exactSilicon || gpuSiliconMatch;
   const mediaRatio = mediaSimilarity(local.mc, remote.mc);
   const audioRatio = audioSimilarity(local.aud, remote.aud);
   const bothGlDisabled = local.gls === 'DISABLED' && remote.gls === 'DISABLED';
@@ -113,10 +134,10 @@ export function compare(localInput, remoteInput, options = {}) {
   const isaMatch = local.isa === remote.isa;
 
   // Cross-browser soft match prevents a 1-digit codec, MAX_SAMPLES, or WASM-FMA diff from dropping score by -60
-  const softCoreMatch = mediaRatio >= 0.8 && hasRealGl && (glParamsClose || glShadersMatch);
+  const softCoreMatch = mediaRatio >= 0.8 && hasRealGl && (glParamsClose || glShadersMatch || gpuSiliconMatch);
   const silRatio = lowEntropy
     ? 0
-    : exactSilicon
+    : sameSilicon
       ? 1
       : exactHardwareCore
         ? hasRealMedia || hasRealGl
@@ -138,7 +159,20 @@ export function compare(localInput, remoteInput, options = {}) {
   add(16, mediaRatio);
   if (!bothGlDisabled) {
     add(12, glpRatio);
-    add(14, !hasRealGl ? 0 : bothGlClean ? (glShadersMatch ? 1 : 0) : glPrecisionMatch ? 0.5 : 0);
+    add(
+      14,
+      !hasRealGl
+        ? 0
+        : gpuSiliconMatch
+          ? 1
+          : bothGlClean
+            ? glShadersMatch
+              ? 1
+              : 0
+            : glPrecisionMatch
+              ? 0.5
+              : 0
+    );
   }
   add(6, isaMatch ? 1 : 0);
   add(4, audioRatio);
@@ -161,7 +195,7 @@ export function compare(localInput, remoteInput, options = {}) {
 
   const hardwareVerdict = lowEntropy
     ? 'different'
-    : exactSilicon
+    : sameSilicon
       ? 'same_device'
       : (exactHardwareCore && (mediaRatio >= 0.8 || glParamsClose || glPrecisionMatch)) ||
           (mediaRatio >= 0.8 && hasRealGl && glParamsClose && glShadersMatch)
@@ -198,7 +232,7 @@ export function compare(localInput, remoteInput, options = {}) {
   if (rareSharedLanguages.length > 0) points += 8;
 
   let hotspotBoost = false;
-  if (exactSilicon && !lowEntropy && ipSimilarity.exactIp) {
+  if (sameSilicon && !lowEntropy && ipSimilarity.exactIp) {
     points = 100;
   } else if (
     ipSimilarity.exactIp &&
@@ -226,6 +260,7 @@ export function compare(localInput, remoteInput, options = {}) {
       score: hardwareScore,
       verdict: hardwareVerdict,
       exactSilicon,
+      gpuSiliconMatch,
       exactHardwareCore,
       clockDiffMs,
     },
@@ -248,6 +283,7 @@ export function compare(localInput, remoteInput, options = {}) {
       clock: clockSignal,
       languages: +languageScore.toFixed(3),
       silicon: silRatio,
+      gpuSilicon: gpuSiliconMatch ? 1 : 0,
       hardwareCore: hwcRatio,
       media: mediaRatio,
       webgl: bothGlDisabled
