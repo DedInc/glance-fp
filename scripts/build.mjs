@@ -17,6 +17,7 @@ const MODULE_ORDER = [
   'compare.js',
   'probes/traps.js',
   'probes/webgl.js',
+  'probes/webgpu.js',
   'probes/cpu.js',
   'probes/media.js',
   'probes/audio.js',

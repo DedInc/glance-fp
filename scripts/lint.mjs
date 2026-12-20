@@ -45,7 +45,11 @@ for (const file of allJsFiles) {
   }
 
   if (file.startsWith(path.join(ROOT, 'src'))) {
-    if (/\bvar\s+[A-Za-z_$]/.test(code)) {
+    // Ignore string contents (including WGSL templates, where `var` is valid syntax).
+    const executableCode = code
+      .replace(/`(?:\\[\s\S]|[^`])*`/g, '')
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, '');
+    if (/\bvar\s+[A-Za-z_$]/.test(executableCode)) {
       errors.push(`${rel}: disallowed "var" declaration (use const/let)`);
     }
     if (/\bconsole\.(log|warn|error|debug)\s*\(/.test(code)) {
