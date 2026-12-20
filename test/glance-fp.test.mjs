@@ -22,6 +22,7 @@ import { buildIpShingles, expandIpv6 } from '../src/fuzzy-ip.js';
 import { toBase64Url, fromBase64Url, sliceHash } from '../src/crypto.js';
 import { normalizeGeo, probeNetwork } from '../src/probes/network.js';
 import { probeEnv } from '../src/probes/env.js';
+import { probeAudio } from '../src/probes/audio.js';
 import { minifyJs } from '../scripts/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -543,6 +544,7 @@ test('scan & createGlance: cacheBenchmark defaults off and unavailable Node prof
   const glanceDisabledGl = createGlance({ network: false, webrtc: false, webgl: false });
   const resDisabled = await glanceDisabledGl.scan();
   assert.equal(resDisabled.payload.gls, 'DISABLED');
+  assert.equal(resDisabled.fuzzyIpId, 'FIP-OFFLINE');
   assert.equal(resDisabled.signals.cpu.cache.runs, 0);
   const cmpDisabled = glanceDisabledGl.compare(resDisabled, resDisabled.token);
   assert.ok(cmpDisabled.hardware.score <= 40);
@@ -554,6 +556,188 @@ test('scan & createGlance: cacheBenchmark defaults off and unavailable Node prof
   const cmpBlocked = glanceEnabledGl.compare(resBlocked, resBlocked.token);
   assert.ok(cmpBlocked.hardware.score <= 40);
   assert.equal(cmpBlocked.hardware.verdict, 'different');
+});
+
+test('compare: fuzzy WebGL params (glpv) keeps 13/14 match near 99% when MAX_SAMPLES is spoofed', () => {
+  const chrome = makePayload({
+    glp: 'd5cc9da0',
+    glpv: [16384, 16384, 16384, 16, 16, 32, [32767, 32767], [1, 1024], 16, 2048, 2048, 200704, 16384, 4096],
+    glpr: '9ce1cce7',
+    gls: 'fb67057a:03c19050',
+    mobIp: true,
+    colo: 'NQZ',
+    clkOff: 943,
+  });
+  const cloak = makePayload({
+    glp: 'f88193b0',
+    glpv: [16384, 16384, 16384, 16, 16, 32, [32767, 32767], [1, 1024], 8, 2048, 2048, 200704, 16384, 4096],
+    glpr: '9ce1cce7',
+    gls: 'fb67057a:03c19050',
+    mobIp: true,
+    colo: 'AKX',
+    clkOff: 170,
+  });
+  const cmp = compare(chrome, cloak);
+  assert.equal(cmp.hardware.verdict, 'same_device');
+  assert.ok(cmp.hardware.score >= 95, `Expected >= 95 for 13/14 WebGL params + exact SIL/shaders, got ${cmp.hardware.score}`);
+});
+
+test('network: hedged geo fallback avoids waiting for slow primary timeout', async () => {
+  const origFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (url, init) => {
+    called.push(url);
+    if (url.includes('primary')) {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, 1500);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(t);
+          reject(new Error('ABORTED'));
+        });
+      });
+      return { ok: true, json: async () => ({ ip: '198.51.100.1', city: 'SlowCity' }) };
+    }
+    return { ok: true, json: async () => ({ ip: '198.51.100.2', city: 'FastCity', source: 'freeipapi' }) };
+  };
+  try {
+    const start = Date.now();
+    const cfg = resolveConfig({
+      network: {
+        timeout: 1600,
+        endpoints: {
+          geoPrimary: 'https://primary.example/geo',
+          geoFallback: 'https://fallback.example/geo',
+        },
+      },
+    });
+    const res = await probeNetwork(cfg.network);
+    const elapsed = Date.now() - start;
+    assert.equal(res.city, 'FastCity');
+    assert.equal(called.length, 2);
+    assert.ok(elapsed < 1000, `Expected hedged fallback < 1000ms, got ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('network: healthy fast primary geo skips fallback request', async () => {
+  const origFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (url) => {
+    called.push(url);
+    return { ok: true, json: async () => ({ ip: '198.51.100.1', city: 'FastPrimary' }) };
+  };
+  try {
+    const cfg = resolveConfig({
+      network: {
+        timeout: 1500,
+        endpoints: {
+          geoPrimary: 'https://primary.example/geo',
+          geoFallback: 'https://fallback.example/geo',
+        },
+      },
+    });
+    const res = await probeNetwork(cfg.network);
+    assert.equal(res.city, 'FastPrimary');
+    assert.deepEqual(called, ['https://primary.example/geo']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('audio: detects oscillator/compressor silence noise and surfaces noiseReason in audit', async () => {
+  const origWindow = globalThis.window;
+  const origDoc = globalThis.document;
+  const origAudioBuffer = globalThis.AudioBuffer;
+
+  let renderCount = 0;
+  function FakeAudioBuffer(len) {
+    const data = new Float32Array(len);
+    this.length = len;
+    this.getChannelData = () => data;
+    this.copyFromChannel = (dst) => dst.set(data);
+  }
+  function FakeOAC(_ch, len) {
+    let usedOsc = false;
+    let usedComp = false;
+    let srcBuf = null;
+    this.currentTime = 0;
+    this.destination = {};
+    this.createBuffer = (_c, l) => new FakeAudioBuffer(l);
+    this.createBufferSource = () => ({
+      set buffer(b) { srcBuf = b; },
+      connect() {},
+      start() {},
+    });
+    this.createOscillator = () => {
+      usedOsc = true;
+      return { type: 'sine', frequency: { setValueAtTime() {} }, connect() {}, start() {} };
+    };
+    this.createDynamicsCompressor = () => {
+      usedComp = true;
+      return {
+        threshold: { setValueAtTime() {} },
+        knee: { setValueAtTime() {} },
+        ratio: { setValueAtTime() {} },
+        attack: { setValueAtTime() {} },
+        release: { setValueAtTime() {} },
+        connect() {},
+      };
+    };
+    this.startRendering = async () => {
+      renderCount++;
+      const out = new FakeAudioBuffer(len);
+      const arr = out.getChannelData(0);
+      if (srcBuf && !usedComp) {
+        arr.set(srcBuf.getChannelData(0)); // Clean constant 0.5 buffer
+      } else if (usedComp && !usedOsc) {
+        const firstVal = srcBuf ? srcBuf.getChannelData(0)[0] : 0;
+        if (firstVal === 0) {
+          arr[10] = 0.0001; // Seeded/constant compressor noise on silence
+        } else {
+          arr.fill(0.11435318);
+          arr[3000] = 0.1143532; // Single non-monotonic perturbation (seeded multiplicative noise)
+        }
+      } else if (usedOsc) {
+        arr[5] = renderCount % 2 === 0 ? 0.25 : 0.26; // Non-deterministic oscillator render
+      }
+      return out;
+    };
+  }
+
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      value: { OfflineAudioContext: FakeOAC },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+    Object.defineProperty(globalThis, 'AudioBuffer', { value: FakeAudioBuffer, configurable: true });
+
+    const res = await probeAudio();
+    assert.equal(res.noiseDetected, true);
+    assert.ok(res.noiseReason.includes('compressor_silence'), `Missing compressor_silence in ${res.noiseReason}`);
+    assert.ok(res.noiseReason.includes('compressor_dc_jitter'), `Missing compressor_dc_jitter in ${res.noiseReason}`);
+    assert.ok(res.noiseReason.includes('oscillator_drift'), `Missing oscillator_drift in ${res.noiseReason}`);
+
+    const flags = evaluateFlags({
+      traps: { c2dNoise: false, c2dBlocked: false, glNoise: false, glBlocked: false, hookTamper: false },
+      net: { ipv4: null, ipv6: null, isMobile: false, isProxy: false },
+      stun: { blocked: false, srflxIps: [] },
+      worker: { supported: true, mismatches: [] },
+      webgl: { unmaskedRenderer: '', params: {} },
+      media: '333333333333',
+      audio: res,
+    });
+    const audioFlag = flags.find((f) => f.code === 'AUDIO_NOISE');
+    assert.ok(audioFlag && audioFlag.message.includes('compressor_silence'));
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+    if (origDoc === undefined) delete globalThis.document;
+    else Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
+    if (origAudioBuffer === undefined) delete globalThis.AudioBuffer;
+    else Object.defineProperty(globalThis, 'AudioBuffer', { value: origAudioBuffer, configurable: true });
+  }
 });
 
 test('minifier: distinguishes division after parens/brackets from RegExp literals', () => {
