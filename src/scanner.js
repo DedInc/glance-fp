@@ -1,6 +1,6 @@
 import { sha256Hex, sliceHash, computeSimHash64 } from './crypto.js';
 import { buildIpShingles } from './fuzzy-ip.js';
-import { evaluateFlags } from './audit.js';
+import { evaluateFlags, hasTamperFlag } from './audit.js';
 import { encodeToken } from './token.js';
 import { resolveConfig } from './config.js';
 import { withTimeout, nowMs } from './utils.js';
@@ -153,13 +153,7 @@ export async function runScan(options = {}) {
   for (const lang of env.baseLangs) simTokens.push(['blang:' + lang, 3]);
   const simHash = computeSimHash64(simTokens);
 
-  const tampered = Boolean(
-    traps.c2dNoise ||
-      traps.glNoise ||
-      traps.c2dBlocked ||
-      traps.glBlocked ||
-      audio.noiseDetected
-  );
+  const tampered = hasTamperFlag(flags);
 
   const payload = {
     v: 4,

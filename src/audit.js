@@ -1,4 +1,32 @@
-const SPOOFED_LOW_END_GPU_RE = /(HD Graphics 400|Radeon.*R7 360)/i;
+import { expandIpv6, isPublicIpv6 } from './fuzzy-ip.js';
+
+const SPOOFED_LOW_END_GPU_RE =
+  /(HD Graphics (?:400|405|2000|2500|3000|4000|4400|4600|5000|5500)\b|\bGMA\b|Radeon.*(?:HD\s+[234567]\d{3}|R[57]\s+[23]\d{2})\b|GeForce\s+(?:GT\s*[24567]\d{2}|GTX\s*[2456]\d{2}|[789]\d{3})\b)/i;
+
+const TAMPER_FLAG_CODES = new Set([
+  'CANVAS2D_BLOCKED',
+  'CANVAS2D_NOISE',
+  'WEBGL_BLOCKED',
+  'WEBGL_NOISE',
+  'AUDIO_NOISE',
+  'WORKER_MISMATCH',
+  'PROTOTYPE_TAMPER',
+  'GPU_STRING_SPOOF',
+  'STUN_IP_LEAK',
+]);
+
+/**
+ * Returns true if any evaluated audit flag represents tampering, spoofing, noise, or an IP leak.
+ */
+export function hasTamperFlag(flags) {
+  return Array.isArray(flags) && flags.some((f) => TAMPER_FLAG_CODES.has(f.code));
+}
+
+function ipv6Equal(a, b) {
+  const ea = expandIpv6(a);
+  const eb = expandIpv6(b);
+  return Boolean(ea && eb && ea.join(':') === eb.join(':'));
+}
 
 /**
  * Evaluates collected probe signals for tampering, noise injection, API blocks, and network anomalies.
@@ -38,13 +66,20 @@ export function evaluateFlags({ traps, net, stun, worker, webgl, media, audio })
     push('WORKER_MISMATCH', 'error', `Worker consistency mismatch (${worker.mismatches.join(', ')})`);
   }
 
-  const stunMismatch = Boolean(
-    net.ipv4 &&
-      stun.srflxIps.some((ip) => ip.includes('.')) &&
-      !stun.srflxIps.includes(net.ipv4)
-  );
-  if (stunMismatch) {
-    push('STUN_IP_LEAK', 'warning', `WebRTC STUN IP differs from HTTP IP (${stun.srflxIps[0]} != ${net.ipv4})`);
+  const srflx = stun.srflxIps || [];
+  const stunV4 = srflx.filter((ip) => ip.includes('.'));
+  const stunV6Public = srflx.filter((ip) => isPublicIpv6(ip));
+
+  const v4Leak = Boolean(net.ipv4 && stunV4.length > 0 && !stunV4.includes(net.ipv4));
+  const v6Leak = Boolean(net.ipv6 && stunV6Public.length > 0 && !stunV6Public.some((ip) => ipv6Equal(ip, net.ipv6)));
+  const crossFamilyV6Leak = Boolean(net.ipv4 && !net.ipv6 && stunV6Public.length > 0);
+
+  if (v4Leak) {
+    push('STUN_IP_LEAK', 'warning', `WebRTC STUN IPv4 differs from HTTP IP (${stunV4[0]} != ${net.ipv4})`);
+  } else if (v6Leak) {
+    push('STUN_IP_LEAK', 'warning', `WebRTC STUN IPv6 differs from HTTP IP (${stunV6Public[0]} != ${net.ipv6})`);
+  } else if (crossFamilyV6Leak) {
+    push('STUN_IP_LEAK', 'warning', `WebRTC STUN leaked public IPv6 (${stunV6Public[0]}) while HTTP used IPv4 only`);
   }
 
   if (net.isMobile) {
