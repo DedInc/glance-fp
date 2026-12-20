@@ -82,6 +82,7 @@ export interface FingerprintPayload {
   fip: string;
   sim: string;
   glp: string;
+  glpv?: Array<number | number[] | null> | null;
   glpr: string;
   gls: string;
   isa: string;
@@ -132,6 +133,8 @@ export interface NetworkSignal {
   isMobile: boolean;
   isProxy: boolean;
   source: string;
+  timedOut?: boolean;
+  error?: string;
 }
 
 export interface WebRTCSignal {
@@ -140,12 +143,14 @@ export interface WebRTCSignal {
   srflxIps: string[];
   hostIps: string[];
   mdns: number;
+  timedOut?: boolean;
   error?: string;
 }
 
 export interface WorkerSignal {
   supported: boolean;
   mismatches: string[];
+  timedOut?: boolean;
   error?: string;
 }
 
@@ -179,7 +184,10 @@ export interface AudioSignal {
   sampleRate: number;
   maxChannels: number;
   noiseDetected: boolean;
+  noiseReason?: string;
   blocked: boolean;
+  timedOut?: boolean;
+  error?: string;
 }
 
 export interface EnvSignal {
