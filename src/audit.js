@@ -51,7 +51,8 @@ export function evaluateFlags({ traps, net, stun, worker, webgl, media, audio })
   if (audio.blocked) {
     push('AUDIO_BLOCKED', 'warning', 'AudioContext blocked');
   } else if (audio.noiseDetected) {
-    push('AUDIO_NOISE', 'error', 'OfflineAudioContext buffer noise detected');
+    const detail = audio.noiseReason ? ` (${audio.noiseReason})` : '';
+    push('AUDIO_NOISE', 'error', `OfflineAudioContext buffer noise detected${detail}`);
   }
 
   if (stun.blocked) {
