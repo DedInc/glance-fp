@@ -36,7 +36,24 @@ async function checkTypes(): Promise<void> {
   const cacheRuns: number = a.signals.cpu.cache.runs;
   const uaClass: string = a.signals.env.uaClass;
   const mismatches: string[] = a.signals.worker.mismatches;
-  void [GlanceFP, cmp, cmp2, digest, dist, shingles, ipSim, cacheRuns, uaClass, mismatches];
+  const webgpuVendor: string = a.signals.webgpu.vendor;
+  const wgc: string | undefined = a.payload.wgc;
+  const gpuSiliconMatch: boolean = cmp.hardware.gpuSiliconMatch;
+  void [
+    GlanceFP,
+    cmp,
+    cmp2,
+    digest,
+    dist,
+    shingles,
+    ipSim,
+    cacheRuns,
+    uaClass,
+    mismatches,
+    webgpuVendor,
+    wgc,
+    gpuSiliconMatch,
+  ];
 }
 
 void checkTypes;

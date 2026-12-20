@@ -66,7 +66,9 @@ export type FlagCode =
   | 'STUN_IP_LEAK'
   | 'MOBILE_CGNAT'
   | 'PROXY_OR_VPN'
-  | 'GPU_STRING_SPOOF';
+  | 'GPU_STRING_SPOOF'
+  | 'CLIENT_RECTS_NOISE'
+  | 'WEBGPU_SPOOF';
 
 export interface AuditFlag {
   code: FlagCode;
@@ -106,6 +108,7 @@ export interface FingerprintPayload {
   vpnIp: boolean;
   noise: boolean;
   ua: string;
+  wgc?: string;
 }
 
 export interface TrapsSignal {
@@ -117,6 +120,8 @@ export interface TrapsSignal {
   glSolidDev: number;
   glSemiColors: number;
   hookTamper: boolean;
+  rectsNoise: boolean;
+  rectsGridErr: number;
 }
 
 export interface NetworkSignal {
@@ -166,6 +171,23 @@ export interface WebGLSignal {
   error?: string;
 }
 
+export interface WebGPUSignal {
+  supported: boolean;
+  vendor: string;
+  architecture: string;
+  isFallback: boolean;
+  subgroupMinSize: number | null;
+  subgroupMaxSize: number | null;
+  featuresHash: string | null;
+  featuresCount: number;
+  limitsHash: string | null;
+  computeHash: string | null;
+  computeMs: number | null;
+  sampleF32: number[];
+  timedOut?: boolean;
+  error?: string;
+}
+
 export interface CpuCacheSignal {
   r96: number;
   r256: number;
@@ -205,6 +227,7 @@ export interface ScanSignals {
   stun: WebRTCSignal;
   worker: WorkerSignal;
   webgl: WebGLSignal;
+  webgpu: WebGPUSignal;
   cpu: CpuSignal;
   media: string;
   audio: AudioSignal;
@@ -243,6 +266,7 @@ export interface ComparisonResult {
     score: number;
     verdict: 'same_device' | 'likely_same_noised' | 'different';
     exactSilicon: boolean;
+    gpuSiliconMatch: boolean;
     exactHardwareCore: boolean;
     clockDiffMs: number | null;
   };
@@ -265,6 +289,7 @@ export interface ComparisonResult {
     clock: number;
     languages: number;
     silicon: number;
+    gpuSilicon: number;
     hardwareCore: number;
     media: number;
     webgl: number;
