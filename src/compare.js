@@ -4,6 +4,49 @@ import { decodeToken } from './token.js';
 import { DEFAULT_CONFIG } from './config.js';
 
 const NON_CLEAN_GLS = new Set(['NOISED', 'BLOCKED', 'DISABLED', 'ERR']);
+const VALID_MEDIA_RE = /^[0-3x]{12}$/;
+
+function isValidMedia(mc) {
+  return typeof mc === 'string' && VALID_MEDIA_RE.test(mc);
+}
+
+function mediaSimilarity(a, b) {
+  if (!isValidMedia(a) || !isValidMedia(b)) return 0;
+  if (a === b) return 1;
+  let score = 0;
+  let valid = 0;
+  for (let i = 0; i < 12; i++) {
+    const ca = a[i];
+    const cb = b[i];
+    if (ca === 'x' && cb === 'x') continue;
+    valid++;
+    if (ca === cb) {
+      score += 1;
+    } else if (ca !== 'x' && cb !== 'x') {
+      const diff = Math.abs(Number(ca) - Number(cb));
+      if (diff === 1) score += 0.65;
+      else if (diff === 2) score += 0.25;
+    }
+  }
+  return valid ? +(score / valid).toFixed(3) : 0;
+}
+
+function parseAudio(aud) {
+  if (typeof aud !== 'string') return { valid: false, sampleRate: 0, maxChannels: 0 };
+  const [srRaw, chRaw] = aud.split('/');
+  const sampleRate = Number(srRaw) || 0;
+  const maxChannels = Number(chRaw) || 0;
+  return { valid: sampleRate > 0, sampleRate, maxChannels };
+}
+
+function audioSimilarity(a, b) {
+  const pa = parseAudio(a);
+  const pb = parseAudio(b);
+  if (!pa.valid || !pb.valid) return 0;
+  if (pa.sampleRate === pb.sampleRate && pa.maxChannels === pb.maxChannels) return 1;
+  if (pa.sampleRate === pb.sampleRate) return 0.6;
+  return 0;
+}
 
 function unwrapPayload(input) {
   if (typeof input === 'string') return decodeToken(input);
@@ -33,37 +76,76 @@ export function compare(localInput, remoteInput, options = {}) {
 
   const exactSilicon = local.sil === remote.sil;
   const exactHardwareCore = local.hwc === remote.hwc;
-  const mediaMatch = local.mc === remote.mc;
+  const mediaRatio = mediaSimilarity(local.mc, remote.mc);
+  const audioRatio = audioSimilarity(local.aud, remote.aud);
   const glParamsMatch = local.glp === remote.glp;
   const bothGlDisabled = local.gls === 'DISABLED' && remote.gls === 'DISABLED';
+  const bothGlBlocked = local.gls === 'BLOCKED' && remote.gls === 'BLOCKED';
+  const hasRealGl = !bothGlDisabled && !bothGlBlocked;
+  const hasRealMedia = isValidMedia(local.mc) && isValidMedia(remote.mc);
+  const hasRealAudio = parseAudio(local.aud).valid && parseAudio(remote.aud).valid;
+  const lowEntropy = !hasRealGl && !hasRealMedia && !hasRealAudio;
+
   const bothGlClean = !NON_CLEAN_GLS.has(local.gls) && !NON_CLEAN_GLS.has(remote.gls);
   const glShadersMatch = bothGlClean && local.gls === remote.gls;
-  const glPrecisionMatch = local.glpr === remote.glpr;
+  const glPrecisionMatch = hasRealGl && local.glpr === remote.glpr;
   const isaMatch = local.isa === remote.isa;
-  const audioMatch = local.aud === remote.aud;
 
-  add(26, exactSilicon ? 1 : exactHardwareCore ? 0.35 : 0);
-  add(18, exactHardwareCore ? 1 : 0);
-  add(16, mediaMatch ? 1 : 0);
+  // Cross-browser soft match prevents a 1-digit codec or WASM-FMA diff from dropping score by -60
+  const softCoreMatch = mediaRatio >= 0.8 && hasRealGl && (glParamsMatch || glShadersMatch);
+  const silRatio = lowEntropy
+    ? 0
+    : exactSilicon
+      ? 1
+      : exactHardwareCore
+        ? hasRealMedia || hasRealGl
+          ? 0.35
+          : 0
+        : softCoreMatch
+          ? 0.35
+          : 0;
+  const hwcRatio = lowEntropy
+    ? 0
+    : exactHardwareCore
+      ? 1
+      : softCoreMatch
+        ? 0.5
+        : 0;
+
+  add(26, silRatio);
+  add(18, hwcRatio);
+  add(16, mediaRatio);
   if (!bothGlDisabled) {
-    add(12, glParamsMatch ? 1 : 0);
-    add(14, bothGlClean ? (glShadersMatch ? 1 : 0) : glPrecisionMatch ? 0.5 : 0);
+    add(12, hasRealGl && glParamsMatch ? 1 : 0);
+    add(14, !hasRealGl ? 0 : bothGlClean ? (glShadersMatch ? 1 : 0) : glPrecisionMatch ? 0.5 : 0);
   }
   add(6, isaMatch ? 1 : 0);
-  add(4, audioMatch ? 1 : 0);
+  add(4, audioRatio);
 
   let clockDiffMs = null;
+  let clockSignal = 0.5;
   if (typeof local.clkOff === 'number' && typeof remote.clkOff === 'number') {
     clockDiffMs = Math.abs(local.clkOff - remote.clkOff);
-    add(4, clockDiffMs <= 60 ? 1 : clockDiffMs <= 150 ? 0.5 : 0);
+    // Mobile CGNAT and mismatched Cloudflare colos introduce asymmetric RTT jitter
+    const clockComparable =
+      !local.mobIp && !remote.mobIp && (!local.colo || !remote.colo || local.colo === remote.colo);
+    if (clockComparable) {
+      clockSignal = clockDiffMs <= 60 ? 1 : clockDiffMs <= 150 ? 0.5 : 0;
+      add(4, clockSignal);
+    }
   }
 
-  const hardwareScore = Math.round((earned / maxWeight) * 100);
-  const hardwareVerdict = exactSilicon
-    ? 'same_device'
-    : exactHardwareCore
-      ? 'likely_same_noised'
-      : 'different';
+  let hardwareScore = maxWeight ? Math.round((earned / maxWeight) * 100) : 0;
+  if (lowEntropy) hardwareScore = Math.min(hardwareScore, 40);
+
+  const hardwareVerdict = lowEntropy
+    ? 'different'
+    : exactSilicon
+      ? 'same_device'
+      : (exactHardwareCore && (mediaRatio >= 0.8 || glParamsMatch || glPrecisionMatch)) ||
+          (mediaRatio >= 0.8 && hasRealGl && glParamsMatch && glShadersMatch)
+        ? 'likely_same_noised'
+        : 'different';
 
   // 2. Cross-device link score (fuzzy IP shingles + timezone + subset-overlap languages)
   const ipSimilarity = fuzzyIpSimilarity(local, remote, { cgnatPenalty: cfg.cgnatPenalty });
@@ -95,7 +177,7 @@ export function compare(localInput, remoteInput, options = {}) {
   if (rareSharedLanguages.length > 0) points += 8;
 
   let hotspotBoost = false;
-  if (exactSilicon && ipSimilarity.exactIp) {
+  if (exactSilicon && !lowEntropy && ipSimilarity.exactIp) {
     points = 100;
   } else if (
     ipSimilarity.exactIp &&
@@ -142,12 +224,12 @@ export function compare(localInput, remoteInput, options = {}) {
     signals: {
       ip: ipSimilarity.exactIp ? 1 : ipSimilarity.rawSimilarity,
       network: local.asn && local.asn === remote.asn ? 1 : 0,
-      clock: clockDiffMs === null ? 0.5 : clockDiffMs <= 60 ? 1 : clockDiffMs <= 150 ? 0.5 : 0,
+      clock: clockSignal,
       languages: +languageScore.toFixed(3),
-      silicon: exactSilicon ? 1 : exactHardwareCore ? 0.4 : 0,
-      hardwareCore: exactHardwareCore ? 1 : 0,
-      media: mediaMatch ? 1 : 0,
-      webgl: bothGlDisabled ? 1 : glParamsMatch && glShadersMatch ? 1 : glParamsMatch ? 0.5 : 0,
+      silicon: silRatio,
+      hardwareCore: hwcRatio,
+      media: mediaRatio,
+      webgl: bothGlDisabled ? 1 : hasRealGl && glParamsMatch && glShadersMatch ? 1 : hasRealGl && glParamsMatch ? 0.5 : 0,
     },
   };
 }
