@@ -63,6 +63,27 @@ function makePayload(overrides = {}) {
   };
 }
 
+function makeCleanAuditInput({ renderer = '', webgpu = { supported: false } } = {}) {
+  return {
+    traps: {
+      c2dNoise: false,
+      c2dBlocked: false,
+      rectsNoise: false,
+      rectsGridErr: 0,
+      glNoise: false,
+      glBlocked: false,
+      hookTamper: false,
+    },
+    net: { ipv4: null, ipv6: null, isMobile: false, isProxy: false },
+    stun: { blocked: false, srflxIps: [] },
+    worker: { supported: true, mismatches: [] },
+    webgl: { unmaskedRenderer: renderer, params: {} },
+    media: '333233323332',
+    audio: { blocked: false, noiseDetected: false },
+    webgpu,
+  };
+}
+
 test('crypto: sha256Hex matches standard NIST vectors', () => {
   assert.equal(
     sha256Hex(''),
@@ -244,6 +265,56 @@ test('fuzzyIpSimilarity: exact IP, subnet overlap, IPv6 /64 expansion, and CGNAT
   assert.equal(v6Mob.matchType, 'ipv6_64');
   assert.equal(v6Mob.penalty, 0.55);
   assert.equal(v6Mob.score, 0.55);
+});
+
+test('compare: matching WGC confirms GPU silicon and raises exact-IP link score', () => {
+  const wgc = '0e4685e9:362821be:2e93e3be';
+  const local = makePayload({
+    wgc,
+    ts: 1700000000000,
+    blng: ['ru'],
+  });
+  const remote = makePayload({
+    wgc,
+    sil: 'SIL-DIFFERENT-12345678',
+    ts: 1700006000000,
+    tzOff: 60,
+    blng: ['fr'],
+  });
+
+  const cmp = compare(local, remote);
+  assert.equal(cmp.hardware.exactSilicon, false);
+  assert.equal(cmp.hardware.gpuSiliconMatch, true);
+  assert.equal(cmp.hardware.verdict, 'same_device');
+  assert.equal(cmp.link.ipSimilarity.exactIp, true);
+  assert.equal(cmp.link.score, 100);
+});
+
+test('compare: ignores only a one-sided complete HEVC drop', () => {
+  const chrome = makePayload({ mc: '333233323332' });
+  const hevcUnavailable = makePayload({ mc: '303230320302' });
+  const partialHevc = makePayload({ mc: '303233323332' });
+
+  assert.equal(compare(chrome, hevcUnavailable).signals.media, 1);
+  assert.equal(compare(chrome, partialHevc).signals.media, 0.917);
+});
+
+test('compare: WebGL block caps hardware match at 88% when compared with clean WebGL', () => {
+  const wgc = '0e4685e9:362821be:2e93e3be';
+  const chrome = makePayload({ wgc });
+  const blockedWebgl = makePayload({
+    wgc,
+    sil: 'SIL-DIFFERENT-12345678',
+    glp: 'blocked',
+    glpv: null,
+    glpr: 'blocked',
+    gls: 'BLOCKED',
+  });
+
+  const cmp = compare(chrome, blockedWebgl);
+  assert.equal(cmp.hardware.gpuSiliconMatch, true);
+  assert.equal(cmp.hardware.verdict, 'same_device');
+  assert.equal(cmp.hardware.score, 88);
 });
 
 test('compare: same hardware, noised fallback, cross-browser fuzzy codec, low-entropy guard, and hotspot', () => {
@@ -540,6 +611,102 @@ test('audit: detects noise, hooks, worker leaks, IPv4/IPv6 STUN leaks, GPU strin
   assert.ok(gpuSpoof.some((f) => f.code === 'GPU_STRING_SPOOF'));
 });
 
+test('audit: rejects NVIDIA and AMD subgroup sizes below 32', () => {
+  for (const [vendor, renderer] of [
+    ['nvidia', 'NVIDIA GeForce RTX'],
+    ['amd', 'AMD Radeon Pro 5500M'],
+  ]) {
+    const flags = evaluateFlags(
+      makeCleanAuditInput({
+        renderer,
+        webgpu: {
+          supported: true,
+          vendor,
+          architecture: '',
+          isFallback: false,
+          subgroupMinSize: 16,
+          subgroupMaxSize: 16,
+        },
+      })
+    );
+    const webgpuFlag = flags.find((flag) => flag.code === 'WEBGPU_SPOOF');
+    assert.equal(webgpuFlag?.level, 'error');
+    assert.equal(webgpuFlag?.message, `Impossible ${vendor.toUpperCase()} WebGPU subgroup size (16 < 32)`);
+    assert.equal(hasTamperFlag(flags), true);
+  }
+});
+
+test('audit: ignores the WebGPU 4/128 default subgroup bounds', () => {
+  for (const [vendor, renderer] of [
+    ['nvidia', 'NVIDIA GeForce RTX'],
+    ['amd', 'AMD Radeon RX'],
+  ]) {
+    const flags = evaluateFlags(
+      makeCleanAuditInput({
+        renderer,
+        webgpu: {
+          supported: true,
+          vendor,
+          architecture: '',
+          isFallback: false,
+          subgroupMinSize: 4,
+          subgroupMaxSize: 128,
+        },
+      })
+    );
+    assert.equal(flags.some((flag) => flag.code === 'WEBGPU_SPOOF'), false);
+    assert.equal(hasTamperFlag(flags), false);
+  }
+});
+
+test('audit: permits Intel subgroup size 16', () => {
+  const flags = evaluateFlags(
+    makeCleanAuditInput({
+      renderer: 'Intel UHD Graphics 630',
+      webgpu: {
+        supported: true,
+        vendor: 'intel',
+        architecture: 'gen-9',
+        isFallback: false,
+        subgroupMinSize: 16,
+        subgroupMaxSize: 16,
+      },
+    })
+  );
+  assert.equal(flags.some((flag) => flag.code === 'WEBGPU_SPOOF'), false);
+  assert.equal(hasTamperFlag(flags), false);
+});
+
+test('audit: flags ClientRects noise and WebGL/WebGPU vendor mismatch', () => {
+  const clean = makeCleanAuditInput();
+  const rectFlags = evaluateFlags({
+    ...clean,
+    traps: { ...clean.traps, rectsNoise: true, rectsGridErr: 0.083 },
+  });
+  const rectFlag = rectFlags.find((flag) => flag.code === 'CLIENT_RECTS_NOISE');
+  assert.equal(rectFlag?.level, 'warning');
+  assert.match(rectFlag?.message || '', /0\.083/);
+  assert.equal(hasTamperFlag(rectFlags), true);
+
+  const vendorFlags = evaluateFlags(
+    makeCleanAuditInput({
+      renderer: 'NVIDIA GeForce RTX',
+      webgpu: {
+        supported: true,
+        vendor: 'intel',
+        architecture: 'gen-9',
+        isFallback: false,
+        subgroupMinSize: 16,
+        subgroupMaxSize: 16,
+      },
+    })
+  );
+  const vendorFlag = vendorFlags.find((flag) => flag.code === 'WEBGPU_SPOOF');
+  assert.equal(vendorFlag?.level, 'error');
+  assert.match(vendorFlag?.message || '', /WebGPU vendor \(intel\) contradicts WebGL vendor \(nvidia\)/);
+  assert.equal(hasTamperFlag(vendorFlags), true);
+});
+
 test('scan & createGlance: cacheBenchmark defaults off and unavailable Node profiles are low-entropy', async () => {
   const glanceDisabledGl = createGlance({ network: false, webrtc: false, webgl: false });
   const resDisabled = await glanceDisabledGl.scan();
@@ -737,6 +904,42 @@ test('audio: detects oscillator/compressor silence noise and surfaces noiseReaso
     else Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
     if (origAudioBuffer === undefined) delete globalThis.AudioBuffer;
     else Object.defineProperty(globalThis, 'AudioBuffer', { value: origAudioBuffer, configurable: true });
+  }
+});
+
+test('audio: reports blocked OfflineAudioContext separately from audio noise', async () => {
+  const origWindow = globalThis.window;
+  const origDoc = globalThis.document;
+
+  class FakeAudioContext {
+    constructor() {
+      this.sampleRate = 48000;
+      this.destination = { maxChannelCount: 2 };
+    }
+
+    async close() {}
+  }
+
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      value: { AudioContext: FakeAudioContext },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+
+    const res = await probeAudio();
+    assert.equal(res.blocked, true);
+    assert.equal(res.noiseDetected, false);
+
+    const clean = makeCleanAuditInput();
+    const flags = evaluateFlags({ ...clean, audio: res });
+    assert.ok(flags.some((flag) => flag.code === 'AUDIO_BLOCKED'));
+    assert.equal(flags.some((flag) => flag.code === 'AUDIO_NOISE'), false);
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+    if (origDoc === undefined) delete globalThis.document;
+    else Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
   }
 });
 
