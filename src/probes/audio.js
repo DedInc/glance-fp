@@ -66,7 +66,17 @@ export async function probeAudio() {
     const reasons = [];
     try {
       const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      if (!OAC) return { noiseDetected: false };
+      if (!OAC) return { noiseDetected: false, blocked: true };
+
+      // Distinguish an unavailable/blocked OfflineAudioContext from a clean no-noise render.
+      try {
+        const availabilityCheck = new OAC(1, 1, 44100);
+        if (typeof availabilityCheck.startRendering !== 'function') {
+          return { noiseDetected: false, blocked: true };
+        }
+      } catch {
+        return { noiseDetected: false, blocked: true };
+      }
 
       // Check prototype hooks on core audio readout methods
       if (typeof AudioBuffer !== 'undefined') {
@@ -206,12 +216,16 @@ export async function probeAudio() {
       await Promise.all([constantTrap, silenceTrap, oscDeterminismTrap, compDcTrap, phaseCancelTrap]);
 
       const unique = Array.from(new Set(reasons));
-      return { noiseDetected: unique.length > 0, noiseReason: unique.join(', ') || undefined };
+      return {
+        noiseDetected: unique.length > 0,
+        noiseReason: unique.join(', ') || undefined,
+        blocked: false,
+      };
     } catch {
-      return { noiseDetected: false };
+      return { noiseDetected: false, blocked: false };
     }
   };
 
   const [live, noise] = await Promise.all([probeLive(), probeOfflineNoise()]);
-  return { ...live, ...noise };
+  return { ...live, ...noise, blocked: Boolean(live.blocked || noise.blocked) };
 }
