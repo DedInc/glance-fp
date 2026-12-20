@@ -116,9 +116,75 @@ async function probeCloudflareTrace(url, timeout) {
   }
 }
 
+async function raceGeoEndpoints(endpoints, timeout, reqTimeout, mapGeo) {
+  const primaryUrl = endpoints.geoPrimary;
+  const fallbackUrl = endpoints.geoFallback;
+  const primarySrc = primaryUrl?.includes('ipwho.is') ? 'ipwho.is' : 'custom';
+  const fallbackSrc = fallbackUrl?.includes('freeipapi') ? 'freeipapi' : 'custom';
+
+  if (!primaryUrl && !fallbackUrl) return null;
+  if (!fallbackUrl) {
+    const raw = await fetchWithTimeout(primaryUrl, { json: true, timeout }).catch(() => null);
+    return mapGeo(raw, primarySrc);
+  }
+  if (!primaryUrl) {
+    const raw = await fetchWithTimeout(fallbackUrl, { json: true, timeout: reqTimeout }).catch(() => null);
+    return mapGeo(raw, fallbackSrc);
+  }
+
+  // Hedge fallback request after 450ms (or immediately if primary fails/returns invalid)
+  const hedgeDelayMs = Math.min(450, Math.floor(timeout / 3));
+  let hedgeTimer = null;
+  let fallbackStarted = false;
+  let settled = false;
+
+  return new Promise((resolve) => {
+    let pending = 2;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      resolve(val);
+    };
+    const miss = () => {
+      pending--;
+      if (pending === 0) finish(null);
+    };
+
+    const startFallback = () => {
+      if (fallbackStarted || settled) return;
+      fallbackStarted = true;
+      clearTimeout(hedgeTimer);
+      fetchWithTimeout(fallbackUrl, { json: true, timeout: reqTimeout })
+        .then((raw) => {
+          const mapped = mapGeo(raw, fallbackSrc);
+          if (mapped) finish(mapped);
+          else miss();
+        })
+        .catch(() => miss());
+    };
+
+    hedgeTimer = setTimeout(startFallback, hedgeDelayMs);
+
+    fetchWithTimeout(primaryUrl, { json: true, timeout })
+      .then((raw) => {
+        const mapped = mapGeo(raw, primarySrc);
+        if (mapped) finish(mapped);
+        else {
+          startFallback();
+          miss();
+        }
+      })
+      .catch(() => {
+        startFallback();
+        miss();
+      });
+  });
+}
+
 /**
  * Probes public IPv4/IPv6, ASN/ISP/geo, proxy/mobile flags, and Cloudflare UTC clock offset.
- * All primary endpoints execute concurrently.
+ * Primary endpoints run concurrently, with a hedged geo fallback so slow primaries don't stall scans.
  */
 export async function probeNetwork(config) {
   if (!config?.enabled) return { ...OFFLINE_NET };
@@ -131,18 +197,12 @@ export async function probeNetwork(config) {
     return normalizeGeo(mapped, src);
   };
 
-  const [v4Res, v64Res, geoPrimary, cf] = await Promise.all([
+  const [v4Res, v64Res, geo, cf] = await Promise.all([
     endpoints.ipv4 ? fetchWithTimeout(endpoints.ipv4, { json: true, timeout: reqTimeout }).catch(() => null) : null,
     endpoints.ipv64 ? fetchWithTimeout(endpoints.ipv64, { json: true, timeout: reqTimeout }).catch(() => null) : null,
-    endpoints.geoPrimary ? fetchWithTimeout(endpoints.geoPrimary, { json: true, timeout }).catch(() => null) : null,
+    raceGeoEndpoints(endpoints, timeout, reqTimeout, mapGeo),
     probeCloudflareTrace(endpoints.cloudflareTrace, timeout),
   ]);
-
-  let geo = mapGeo(geoPrimary, endpoints.geoPrimary?.includes('ipwho.is') ? 'ipwho.is' : 'custom');
-  if (!geo && endpoints.geoFallback) {
-    const geoFallback = await fetchWithTimeout(endpoints.geoFallback, { json: true, timeout: reqTimeout }).catch(() => null);
-    geo = mapGeo(geoFallback, endpoints.geoFallback?.includes('freeipapi') ? 'freeipapi' : 'custom');
-  }
 
   const candidates = [extractIp(v4Res), extractIp(v64Res), geo?.ip, cf?.ip].filter(Boolean);
   const ipv4 = candidates.find((ip) => ip.includes('.')) || null;
