@@ -1,6 +1,6 @@
 import { fetchWithTimeout, nowMs } from '../utils.js';
 
-const MOBILE_ISP_RE = /(mobile|cellular|lte|4g|5g|kcell|activ|tele2|altel|beeline.*mobile)/i;
+const MOBILE_ISP_RE = /\b(mobile|cellular|lte|4g|5g|kcell|activ|tele2|altel)\b|\bbeeline\b.*\bmobile\b/i;
 
 const OFFLINE_NET = {
   ipv4: null,
@@ -50,11 +50,15 @@ export function normalizeGeo(raw, fallbackSource = 'custom') {
   const city = raw.city || raw.cityName || null;
   const country = raw.country_code || raw.countryCode || raw.country || null;
 
-  const mobileRaw = raw.isMobile ?? raw.mobile ?? raw.security?.mobile ?? null;
+  const mobileRaw = raw.isMobile ?? raw.is_mobile ?? raw.mobile ?? raw.security?.mobile ?? null;
   const isMobile = mobileRaw === null ? null : Boolean(mobileRaw);
 
   const isProxy = Boolean(
     raw.isProxy ??
+      raw.is_proxy ??
+      raw.is_vpn ??
+      raw.is_tor ??
+      raw.is_hosting ??
       raw.proxy ??
       raw.vpn ??
       raw.tor ??
@@ -70,26 +74,31 @@ export function normalizeGeo(raw, fallbackSource = 'custom') {
 
 async function probeCloudflareTrace(url, timeout) {
   if (!url) return null;
+  const deadline = nowMs() + timeout;
   try {
+    const firstTimeout = Math.min(timeout, 1500);
     const tA0 = Date.now();
     const pA0 = nowMs();
-    const txt1 = await fetchWithTimeout(url, { timeout: Math.min(timeout, 1500) });
+    const txt1 = await fetchWithTimeout(url, { timeout: firstTimeout });
     const pA1 = nowMs();
 
     let data = parseTrace(txt1);
     let rtt = pA1 - pA0;
     let clientTs = tA0;
 
-    // Second warm-connection ping for tighter RTT & OS clock-offset estimate
-    try {
-      const tB0 = Date.now();
-      const pB0 = nowMs();
-      const txt2 = await fetchWithTimeout(url, { timeout: Math.min(timeout, 1100) });
-      const pB1 = nowMs();
-      data = parseTrace(txt2);
-      rtt = pB1 - pB0;
-      clientTs = tB0;
-    } catch {}
+    // Second warm-connection ping only if enough budget remains within network.timeout
+    const remaining = Math.floor(deadline - nowMs());
+    if (remaining >= 200) {
+      try {
+        const tB0 = Date.now();
+        const pB0 = nowMs();
+        const txt2 = await fetchWithTimeout(url, { timeout: Math.min(remaining, 1100) });
+        const pB1 = nowMs();
+        data = parseTrace(txt2);
+        rtt = pB1 - pB0;
+        clientTs = tB0;
+      } catch {}
+    }
 
     const serverMs = parseFloat(data.ts) * 1000;
     const clockOffsetMs = Number.isFinite(serverMs) ? Math.round(clientTs + rtt / 2 - serverMs) : null;
