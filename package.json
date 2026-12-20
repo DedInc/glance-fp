@@ -1,6 +1,6 @@
 {
   "name": "glance-fp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-dependency cross-browser hardware fingerprinting, anti-detect auditing, and fuzzy IP device linking.",
   "license": "MIT",
   "author": "Vladislav Zenkevich",
