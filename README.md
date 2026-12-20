@@ -100,7 +100,7 @@ By default, `scan()` performs client-side requests to third-party endpoints to r
 
 - `https://api.ipify.org?format=json` (IPv4)
 - `https://api64.ipify.org?format=json` (IPv6/IPv4)
-- `https://ipwho.is/` and fallback `https://free.freeipapi.com/api/v1/json` (ASN, ISP, city, proxy/mobile flags)
+- `https://ipwho.is/` and fallback `https://free.freeipapi.com/api/v1/json` (ASN, ISP, city, proxy/mobile flags — note: free `ipwho.is` omits `security` proxy/VPN/mobile flags; use a fallback/custom backend for reliable proxy detection)
 - `https://one.one.one.one/cdn-cgi/trace` (Cloudflare colo & UTC clock offset)
 - `stun:stun.l.google.com:19302` (WebRTC ICE server-reflexive IP)
 
@@ -141,7 +141,7 @@ All options are optional and can be passed to `createGlance(options)` or `scan(o
 | --- | --- | --- | --- |
 | `timeout` | `number` | `3000` | Per-probe timeout ceiling in milliseconds. |
 | `tokenPrefix` | `string` | `'GFP1'` | Prefix used when encoding and validating tokens. |
-| `cacheBenchmark` | `boolean` | `true` | Run CPU L1/L2/L3 pointer-chasing ratios. Disable for minimal CPU time. |
+| `cacheBenchmark` | `boolean` | `false` | Run optional CPU L1/L2/L3 pointer-chasing ratios (`payload.cac` is informational only and not used in ID/scoring). |
 | `worker` | `boolean` | `true` | Spawn a transient Blob Worker to check `cores`/`platform`/`tz`/`ua` consistency. |
 | `webgl` | `boolean` | `true` | Collect WebGL limits, shader precision, and deterministic texture/ALU shader hashes. |
 | `media` | `boolean` | `true` | Probe 12 hardware video decoder profiles (1080p/4K/4K HDR/8K) in parallel. |
@@ -149,14 +149,14 @@ All options are optional and can be passed to `createGlance(options)` or `scan(o
 | `traps` | `boolean` | `true` | Run Canvas2D/WebGL noise traps and native prototype tampering checks. |
 | `network` | `boolean \| object` | `{ enabled: true, timeout: 1800, endpoints }` | Toggle or customize IP/ASN/geo endpoints, timeouts, and `transformGeo`. |
 | `webrtc` | `boolean \| object` | `{ enabled: true, timeout: 900, iceServers }` | Toggle or customize STUN servers for WebRTC candidate probing. |
-| `compare` | `object` | `{ cgnatPenalty: 0.55, hotspotWindowSec: 300, ... }` | Tuning parameters for cross-device linking and rare-language weighting. |
+| `compare` | `object` | `{ cgnatPenalty: 0.55, hotspotWindowSec: 300, rareLanguages: [], ... }` | Tuning parameters for cross-device linking and opt-in rare-language weighting. |
 
 ## API
 
 - **`scan(options?)`** — Runs all enabled probes in parallel and returns `Promise<ScanResult>`.
 - **`createGlance(options?)`** — Returns a reusable instance with `{ scan, compare, encode, decode }`.
 - **`compare(local, remote, options?)`** — Compares two scan results, payload objects, or encoded tokens. Returns `{ hardware, link, simHashHamming, signals }`.
-- **`encodeToken(payload, prefix?)`** — Serializes a payload into a URL-safe base64 token.
+- **`encodeToken(payload, prefix?)`** — Serializes a payload into an unsigned URL-safe base64 token (do not trust client-supplied tokens on a backend for security decisions without server-side verification or HMAC signing).
 - **`decodeToken(token, expectedPrefix?)`** — Decodes and validates a token string.
 - **`fuzzyIpSimilarity(a, b, options?)`** — Computes weighted Jaccard similarity across IPv4/IPv6 prefix shingles, ASN, and city.
 - **`sha256Hex(input)`** — Synchronous SHA-256 hex digest (works in insecure HTTP contexts and Node.js).
