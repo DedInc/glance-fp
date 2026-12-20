@@ -13,6 +13,8 @@ const TAMPER_FLAG_CODES = new Set([
   'PROTOTYPE_TAMPER',
   'GPU_STRING_SPOOF',
   'STUN_IP_LEAK',
+  'CLIENT_RECTS_NOISE',
+  'WEBGPU_SPOOF',
 ]);
 
 /**
@@ -28,24 +30,38 @@ function ipv6Equal(a, b) {
   return Boolean(ea && eb && ea.join(':') === eb.join(':'));
 }
 
+function detectVendor(str) {
+  const s = String(str || '').toLowerCase();
+  if (s.includes('nvidia')) return 'nvidia';
+  if (s.includes('intel')) return 'intel';
+  if (s.includes('amd') || s.includes('radeon') || s.includes('ati')) return 'amd';
+  if (s.includes('apple')) return 'apple';
+  return '';
+}
+
 /**
  * Evaluates collected probe signals for tampering, noise injection, API blocks, and network anomalies.
  * Returns structured flags with stable machine-readable codes.
  */
-export function evaluateFlags({ traps, net, stun, worker, webgl, media, audio }) {
+export function evaluateFlags({ traps, net, stun, worker, webgl, media, audio, webgpu }) {
   const flags = [];
   const push = (code, level, message) => flags.push({ code, level, message });
 
   if (traps.c2dBlocked) {
     push('CANVAS2D_BLOCKED', 'error', 'Canvas2D API blocked');
   } else if (traps.c2dNoise) {
-    push('CANVAS2D_NOISE', 'error', `Canvas2D pixel noise detected (${traps.c2dSolidDev}/256)`);
+    push('CANVAS2D_NOISE', 'error', `Canvas2D pixel noise detected (${traps.c2dSolidDev} px)`);
+  }
+
+  if (traps.rectsNoise) {
+    push('CLIENT_RECTS_NOISE', 'warning', `ClientRects subpixel noise detected (grid err ${traps.rectsGridErr})`);
   }
 
   if (traps.glBlocked) {
     push('WEBGL_BLOCKED', 'error', 'WebGL API blocked');
   } else if (traps.glNoise) {
-    push('WEBGL_NOISE', 'error', `WebGL pixel noise detected (${traps.glSemiColors} shades)`);
+    const detail = traps.glSemiColors > 1 ? `${traps.glSemiColors} shades` : `dev ${traps.glSolidDev}`;
+    push('WEBGL_NOISE', 'error', `WebGL pixel noise detected (${detail})`);
   }
 
   if (audio.blocked) {
@@ -61,6 +77,27 @@ export function evaluateFlags({ traps, net, stun, worker, webgl, media, audio })
 
   if (traps.hookTamper) {
     push('PROTOTYPE_TAMPER', 'warning', 'Native prototype or navigator property tampering detected');
+  }
+
+  if (webgpu?.supported && !webgpu.isFallback) {
+    const glVendor = detectVendor(webgl.unmaskedRenderer);
+    const gpuVendor = detectVendor(webgpu.vendor);
+    const isSpecDefaultSubgroup = webgpu.subgroupMinSize === 4 && webgpu.subgroupMaxSize === 128;
+
+    if (glVendor && gpuVendor && glVendor !== gpuVendor) {
+      push('WEBGPU_SPOOF', 'error', `WebGPU vendor (${gpuVendor}) contradicts WebGL vendor (${glVendor})`);
+    } else if (
+      (gpuVendor === 'nvidia' || gpuVendor === 'amd') &&
+      webgpu.subgroupMinSize !== null &&
+      !isSpecDefaultSubgroup &&
+      webgpu.subgroupMinSize < 32
+    ) {
+      push(
+        'WEBGPU_SPOOF',
+        'error',
+        `Impossible ${gpuVendor.toUpperCase()} WebGPU subgroup size (${webgpu.subgroupMinSize} < 32)`
+      );
+    }
   }
 
   if (worker.mismatches && worker.mismatches.length > 0) {
