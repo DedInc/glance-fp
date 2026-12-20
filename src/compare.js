@@ -48,6 +48,25 @@ function audioSimilarity(a, b) {
   return 0;
 }
 
+function glParamsSimilarity(local, remote) {
+  if (local.glp && local.glp === remote.glp) return 1;
+  const va = local.glpv;
+  const vb = remote.glpv;
+  if (!Array.isArray(va) || !Array.isArray(vb) || va.length !== vb.length || va.length === 0) {
+    return 0;
+  }
+  let matched = 0;
+  let valid = 0;
+  for (let i = 0; i < va.length; i++) {
+    const a = va[i];
+    const b = vb[i];
+    if (a == null && b == null) continue;
+    valid++;
+    if (JSON.stringify(a) === JSON.stringify(b)) matched++;
+  }
+  return valid ? +(matched / valid).toFixed(3) : 0;
+}
+
 function unwrapPayload(input) {
   if (typeof input === 'string') return decodeToken(input);
   if (input && typeof input === 'object') {
@@ -78,7 +97,6 @@ export function compare(localInput, remoteInput, options = {}) {
   const exactHardwareCore = local.hwc === remote.hwc;
   const mediaRatio = mediaSimilarity(local.mc, remote.mc);
   const audioRatio = audioSimilarity(local.aud, remote.aud);
-  const glParamsMatch = local.glp === remote.glp;
   const bothGlDisabled = local.gls === 'DISABLED' && remote.gls === 'DISABLED';
   const bothGlBlocked = local.gls === 'BLOCKED' && remote.gls === 'BLOCKED';
   const hasRealGl = !bothGlDisabled && !bothGlBlocked;
@@ -86,13 +104,16 @@ export function compare(localInput, remoteInput, options = {}) {
   const hasRealAudio = parseAudio(local.aud).valid && parseAudio(remote.aud).valid;
   const lowEntropy = !hasRealGl && !hasRealMedia && !hasRealAudio;
 
+  const glpRatio = hasRealGl ? glParamsSimilarity(local, remote) : 0;
+  const glParamsMatch = glpRatio === 1;
+  const glParamsClose = glpRatio >= 0.85;
   const bothGlClean = !NON_CLEAN_GLS.has(local.gls) && !NON_CLEAN_GLS.has(remote.gls);
   const glShadersMatch = bothGlClean && local.gls === remote.gls;
   const glPrecisionMatch = hasRealGl && local.glpr === remote.glpr;
   const isaMatch = local.isa === remote.isa;
 
-  // Cross-browser soft match prevents a 1-digit codec or WASM-FMA diff from dropping score by -60
-  const softCoreMatch = mediaRatio >= 0.8 && hasRealGl && (glParamsMatch || glShadersMatch);
+  // Cross-browser soft match prevents a 1-digit codec, MAX_SAMPLES, or WASM-FMA diff from dropping score by -60
+  const softCoreMatch = mediaRatio >= 0.8 && hasRealGl && (glParamsClose || glShadersMatch);
   const silRatio = lowEntropy
     ? 0
     : exactSilicon
@@ -116,7 +137,7 @@ export function compare(localInput, remoteInput, options = {}) {
   add(18, hwcRatio);
   add(16, mediaRatio);
   if (!bothGlDisabled) {
-    add(12, hasRealGl && glParamsMatch ? 1 : 0);
+    add(12, glpRatio);
     add(14, !hasRealGl ? 0 : bothGlClean ? (glShadersMatch ? 1 : 0) : glPrecisionMatch ? 0.5 : 0);
   }
   add(6, isaMatch ? 1 : 0);
@@ -142,8 +163,8 @@ export function compare(localInput, remoteInput, options = {}) {
     ? 'different'
     : exactSilicon
       ? 'same_device'
-      : (exactHardwareCore && (mediaRatio >= 0.8 || glParamsMatch || glPrecisionMatch)) ||
-          (mediaRatio >= 0.8 && hasRealGl && glParamsMatch && glShadersMatch)
+      : (exactHardwareCore && (mediaRatio >= 0.8 || glParamsClose || glPrecisionMatch)) ||
+          (mediaRatio >= 0.8 && hasRealGl && glParamsClose && glShadersMatch)
         ? 'likely_same_noised'
         : 'different';
 
@@ -229,7 +250,15 @@ export function compare(localInput, remoteInput, options = {}) {
       silicon: silRatio,
       hardwareCore: hwcRatio,
       media: mediaRatio,
-      webgl: bothGlDisabled ? 1 : hasRealGl && glParamsMatch && glShadersMatch ? 1 : hasRealGl && glParamsMatch ? 0.5 : 0,
+      webgl: bothGlDisabled
+        ? 1
+        : hasRealGl && glParamsMatch && glShadersMatch
+          ? 1
+          : hasRealGl && glShadersMatch
+            ? +Math.max(0.5, glpRatio * 0.5 + 0.5).toFixed(3)
+            : hasRealGl && glParamsClose
+              ? +(glpRatio * 0.5).toFixed(3)
+              : 0,
     },
   };
 }
