@@ -13,6 +13,7 @@ import { probeEnv } from './probes/env.js';
 import { probeWorker } from './probes/worker.js';
 import { probeNetwork } from './probes/network.js';
 import { probeWebRTC } from './probes/webrtc.js';
+import { probeWebGPU, EMPTY_WEBGPU } from './probes/webgpu.js';
 
 const EMPTY_TRAPS = {
   c2dNoise: false,
@@ -23,6 +24,8 @@ const EMPTY_TRAPS = {
   glSolidDev: 0,
   glSemiColors: 0,
   hookTamper: false,
+  rectsNoise: false,
+  rectsGridErr: 0,
 };
 
 const EMPTY_NET = {
@@ -106,46 +109,61 @@ export async function runScan(options = {}) {
   const cfg = resolveConfig(options);
   const startMs = nowMs();
 
-  // 1. Launch all async I/O, worker, media, and audio tasks immediately
+  // 1. Start network I/O before synchronous probes. withTimeout invokes its callback in a microtask,
+  // so pass already-started network probes to it to keep them from waiting behind GPU work.
+  const netTask = probeNetwork(cfg.network);
+  const stunTask = probeWebRTC(cfg.webrtc);
   const netPromise = withTimeout(
-    () => probeNetwork(cfg.network),
+    () => netTask,
     buildTimeoutFallback(EMPTY_NET),
     Math.max(cfg.timeout, cfg.network.timeout + 1200)
   );
   const stunPromise = withTimeout(
-    () => probeWebRTC(cfg.webrtc),
+    () => stunTask,
     buildTimeoutFallback(EMPTY_STUN),
-    Math.min(cfg.timeout, (cfg.webrtc.timeout || 900) + 600)
+    Math.max(cfg.timeout, (cfg.webrtc.timeout || 900) + 1200)
   );
-  const workerPromise = cfg.worker
-    ? withTimeout(() => probeWorker(1500), buildTimeoutFallback(EMPTY_WORKER), Math.min(cfg.timeout, 1800))
-    : Promise.resolve({ ...EMPTY_WORKER });
-  const mediaPromise = cfg.media
-    ? withTimeout(probeMedia, 'unsupported', Math.min(cfg.timeout, 2000))
-    : Promise.resolve('disabled');
-  const audioPromise = cfg.audio
-    ? withTimeout(probeAudio, buildTimeoutFallback(EMPTY_AUDIO), Math.min(cfg.timeout, 2000))
-    : Promise.resolve({ ...EMPTY_AUDIO });
 
-  // 2. Run synchronous local probes while async I/O is in flight
+  // 2. Run synchronous local probes while network I/O is in flight
   const env = probeEnv();
   const traps = cfg.traps ? probeTraps() : { ...EMPTY_TRAPS };
   const webgl = cfg.webgl ? probeWebGL(traps.glNoise) : { ...DISABLED_WEBGL };
   const cpu = probeCPU({ cacheBenchmark: cfg.cacheBenchmark });
 
-  // 3. Await in-flight async probes
-  const [net, stun, worker, media, audio] = await Promise.all([
+  // 3. Start local async probes after synchronous GPU work so their timers get a fresh budget.
+  const workerPromise = cfg.worker
+    ? withTimeout(() => probeWorker(2000), buildTimeoutFallback(EMPTY_WORKER), Math.min(cfg.timeout, 2500))
+    : Promise.resolve({ ...EMPTY_WORKER });
+  const mediaPromise = cfg.media
+    ? withTimeout(
+        probeMedia,
+        (err) => (err?.message === 'TIMEOUT' ? 'timeout' : 'unsupported'),
+        Math.min(cfg.timeout, 2500)
+      )
+    : Promise.resolve('disabled');
+  const audioPromise = cfg.audio
+    ? withTimeout(probeAudio, buildTimeoutFallback(EMPTY_AUDIO), Math.min(cfg.timeout, 2500))
+    : Promise.resolve({ ...EMPTY_AUDIO });
+  const webgpuPromise = withTimeout(
+    probeWebGPU,
+    buildTimeoutFallback(EMPTY_WEBGPU),
+    Math.min(cfg.timeout, 2500)
+  );
+
+  // 4. Await all in-flight probes
+  const [net, stun, worker, media, audio, webgpu] = await Promise.all([
     netPromise,
     stunPromise,
     workerPromise,
     mediaPromise,
     audioPromise,
+    webgpuPromise,
   ]);
 
   const ipv4 = net.ipv4 || stun.srflxIps.find((ip) => ip.includes('.')) || null;
   const ipv6 = net.ipv6 || stun.srflxIps.find((ip) => ip.includes(':')) || null;
 
-  const flags = evaluateFlags({ traps, net, stun, worker, webgl, media, audio });
+  const flags = evaluateFlags({ traps, net, stun, worker, webgl, media, audio, webgpu });
 
   const hardwareId =
     'HWC-' +
@@ -190,6 +208,10 @@ export async function runScan(options = {}) {
   const simHash = computeSimHash64(simTokens);
 
   const tampered = hasTamperFlag(flags);
+  const wgcParts = [webgpu.computeHash, webgpu.featuresHash, webgpu.limitsHash];
+  const wgc = wgcParts.every((hash) => typeof hash === 'string' && /^[a-f0-9]{8}$/i.test(hash))
+    ? wgcParts.join(':')
+    : undefined;
 
   const payload = {
     v: 4,
@@ -223,6 +245,7 @@ export async function runScan(options = {}) {
     vpnIp: net.isProxy,
     noise: tampered,
     ua: env.uaClass,
+    ...(wgc ? { wgc } : {}),
   };
 
   const token = encodeToken(payload, cfg.tokenPrefix);
@@ -237,6 +260,6 @@ export async function runScan(options = {}) {
     elapsedMs: +(nowMs() - startMs).toFixed(1),
     flags,
     payload,
-    signals: { traps, net, stun, worker, webgl, cpu, media, audio, env },
+    signals: { traps, net, stun, worker, webgl, webgpu, cpu, media, audio, env },
   };
 }
