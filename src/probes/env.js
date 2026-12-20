@@ -1,5 +1,3 @@
-import { isBrowser } from '../utils.js';
-
 function matchMediaSafe(query) {
   try {
     return Boolean(window.matchMedia?.(query).matches);
@@ -22,7 +20,7 @@ export function probeEnv() {
   } catch {}
   const tzOff = new Date().getTimezoneOffset();
 
-  if (!isBrowser) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
     return {
       screen: [0, 0, 0, 24, 1, 'srgb', 'standard', 'no-pref', 'fine'],
       tz,
@@ -39,11 +37,20 @@ export function probeEnv() {
   );
 
   const ua = navigator.userAgent || '';
-  const uaClass = ua.includes('Firefox')
-    ? 'Firefox'
-    : ua.includes('Mobile')
-      ? 'Mobile/Chrome'
-      : 'Desktop/Chrome';
+  const isMobileUa = /Mobile|Android|iPhone|iPad|iPod/i.test(ua);
+  const browser =
+    ua.includes('Firefox') || ua.includes('FxiOS')
+      ? 'Firefox'
+      : ua.includes('Edg/') || ua.includes('EdgiOS') || ua.includes('EdgA/')
+        ? 'Edge'
+        : ua.includes('OPR/') || ua.includes('Opera')
+          ? 'Opera'
+          : ua.includes('Chrome') || ua.includes('CriOS')
+            ? 'Chrome'
+            : ua.includes('Safari')
+              ? 'Safari'
+              : 'Other';
+  const uaClass = `${isMobileUa ? 'Mobile' : 'Desktop'}/${browser}`;
 
   return {
     screen: [
