@@ -9,7 +9,7 @@
 
 Zero-dependency browser and Node.js library for cross-browser hardware fingerprinting, anti-detect auditing, and fuzzy IP device linking.
 
-[npm](https://www.npmjs.com/package/glance-fp) · [GitHub](https://github.com/DedInc/glance-fp) · [Issues](https://github.com/DedInc/glance-fp/issues) · [jsDelivr](https://www.jsdelivr.com/package/npm/glance-fp) · [unpkg](https://unpkg.com/glance-fp/)
+[Live Demo](https://glance-fp.vercel.app) · [npm](https://www.npmjs.com/package/glance-fp) · [GitHub](https://github.com/DedInc/glance-fp) · [Issues](https://github.com/DedInc/glance-fp/issues) · [jsDelivr](https://www.jsdelivr.com/package/npm/glance-fp) · [unpkg](https://unpkg.com/glance-fp/)
 
 ## Install
 
@@ -175,6 +175,25 @@ All options are optional and can be passed to `createGlance(options)` or `scan(o
 - `MOBILE_CGNAT`, `PROXY_OR_VPN`
 
 Async probes (`signals.net`, `signals.stun`, `signals.worker`, `signals.audio`) also report `timedOut` and `error` when a probe times out instead of failing silently.
+
+## Real-World Benchmarks
+
+Hardware match scores measured with `glance-fp` **v1.0.2** on the same physical machine against stock **Chrome** (baseline). Try it live at [glance-fp.vercel.app](https://glance-fp.vercel.app).
+
+| Browser / Anti-Detect | Profile | Match vs. Chrome | Audit Flags / Notes |
+| --- | --- | --- | --- |
+| **Chrome** | Default (baseline) | `100%` | Reference browser |
+| **Firefox** | RFP/EFP enabled | `100%` | Exact hardware match despite RFP/EFP |
+| **Edge** | Default | `100%` | Exact hardware match |
+| **Camoufox** | Default | `100%` | Exact hardware match |
+| **Kameleo** | Default | `100%` | Exact hardware match |
+| **Kameleo** | Hard profile | `55%` | Detected: `WEBGL_NOISE`, `AUDIO_NOISE`, `WEBRTC_BLOCKED` |
+| **Dolphin Anty** | Default | `100%` | Exact hardware match |
+| **Dolphin Anty** | Hard profile | `74%` | Detected: `WEBGL_NOISE`, `AUDIO_NOISE`, `WEBRTC_BLOCKED` (blocked/noised) |
+| **CloakBrowser** | Default | `60%` | Detected: `WEBGL_NOISE`, `WEBRTC_BLOCKED` (blocked/noised) |
+| **CloakBrowser** | Persistent profile | `99–100%` | Near-exact hardware match |
+
+Hardened profiles that inject noise or block WebRTC reduce the raw similarity score, but doing so directly trips the tamper audit flags (`tampered: true`).
 
 ## License
 
