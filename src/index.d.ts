@@ -1,0 +1,225 @@
+export interface NetworkEndpoints {
+  ipv4?: string | null;
+  ipv64?: string | null;
+  geoPrimary?: string | null;
+  geoFallback?: string | null;
+  cloudflareTrace?: string | null;
+}
+
+export interface NormalizedGeo {
+  ip: string;
+  asn?: string | number | null;
+  isp?: string | null;
+  city?: string | null;
+  country?: string | null;
+  isMobile?: boolean | null;
+  isProxy?: boolean;
+  source?: string;
+}
+
+export interface NetworkOptions {
+  enabled?: boolean;
+  timeout?: number;
+  endpoints?: NetworkEndpoints;
+  transformGeo?: (raw: unknown) => Partial<NormalizedGeo> | null;
+}
+
+export interface WebRTCOptions {
+  enabled?: boolean;
+  timeout?: number;
+  iceServers?: RTCIceServer[];
+}
+
+export interface CompareOptions {
+  rareLanguages?: string[];
+  cgnatPenalty?: number;
+  hotspotWindowSec?: number;
+  recentWindowSec?: number;
+}
+
+export interface GlanceOptions {
+  timeout?: number;
+  tokenPrefix?: string;
+  cacheBenchmark?: boolean;
+  worker?: boolean;
+  webgl?: boolean;
+  media?: boolean;
+  audio?: boolean;
+  traps?: boolean;
+  network?: boolean | NetworkOptions;
+  webrtc?: boolean | WebRTCOptions;
+  compare?: CompareOptions;
+}
+
+export type FlagLevel = 'error' | 'warning';
+
+export type FlagCode =
+  | 'CANVAS2D_BLOCKED'
+  | 'CANVAS2D_NOISE'
+  | 'WEBGL_BLOCKED'
+  | 'WEBGL_NOISE'
+  | 'AUDIO_BLOCKED'
+  | 'AUDIO_NOISE'
+  | 'WEBRTC_BLOCKED'
+  | 'PROTOTYPE_TAMPER'
+  | 'WORKER_MISMATCH'
+  | 'STUN_IP_LEAK'
+  | 'MOBILE_CGNAT'
+  | 'PROXY_OR_VPN'
+  | 'GPU_STRING_SPOOF';
+
+export interface AuditFlag {
+  code: FlagCode;
+  level: FlagLevel;
+  message: string;
+}
+
+export interface FingerprintPayload {
+  v: number;
+  ts: number;
+  sil: string;
+  hwc: string;
+  fip: string;
+  sim: string;
+  glp: string;
+  glpr: string;
+  gls: string;
+  isa: string;
+  cores: number;
+  cac: [number, number];
+  mc: string;
+  aud: string;
+  scr: [number, number, number, number, number, string, string, string, string];
+  tz: string;
+  tzOff: number;
+  clkOff: number | null;
+  blng: string[];
+  ipv4: string | null;
+  ipv6: string | null;
+  stunIps: string[];
+  asn: string | null;
+  isp: string | null;
+  colo: string | null;
+  city: string | null;
+  mobIp: boolean;
+  vpnIp: boolean;
+  noise: boolean;
+  ua: string;
+}
+
+export interface ScanResult {
+  siliconId: string;
+  hardwareId: string;
+  fuzzyIpId: string;
+  simHash: string;
+  token: string;
+  tampered: boolean;
+  elapsedMs: number;
+  flags: AuditFlag[];
+  payload: FingerprintPayload;
+  signals: {
+    traps: Record<string, unknown>;
+    net: Record<string, unknown>;
+    stun: Record<string, unknown>;
+    worker: Record<string, unknown>;
+    webgl: Record<string, unknown>;
+    cpu: Record<string, unknown>;
+    media: string;
+    audio: Record<string, unknown>;
+    env: Record<string, unknown>;
+  };
+}
+
+export interface FuzzyIpSimilarityResult {
+  score: number;
+  rawSimilarity: number;
+  exactIp: boolean;
+  penalty: number;
+  matchType:
+    | 'none'
+    | 'ipv6_64'
+    | 'exact_ip'
+    | 'exact_ip_shared_exit'
+    | 'subnet_overlap'
+    | 'different_network';
+}
+
+export interface ComparisonResult {
+  hardware: {
+    score: number;
+    verdict: 'same_device' | 'likely_same_noised' | 'different';
+    exactSilicon: boolean;
+    exactHardwareCore: boolean;
+    clockDiffMs: number | null;
+  };
+  link: {
+    score: number;
+    verdict: 'linked' | 'partial' | 'unlinked';
+    hotspotBoost: boolean;
+    timeDeltaSec: number;
+    sameTimezoneOffset: boolean;
+    languageOverlap: number;
+    languageJaccard: number;
+    rareSharedLanguages: string[];
+    ipSimilarity: FuzzyIpSimilarityResult;
+    fuzzyIpHamming: number;
+  };
+  simHashHamming: number;
+  signals: {
+    ip: number;
+    network: number;
+    clock: number;
+    languages: number;
+    silicon: number;
+    hardwareCore: number;
+    media: number;
+    webgl: number;
+  };
+}
+
+export type ComparableInput = ScanResult | FingerprintPayload | string;
+
+export interface GlanceInstance {
+  scan(overrides?: GlanceOptions): Promise<ScanResult>;
+  compare(
+    local: ComparableInput,
+    remote: ComparableInput,
+    overrides?: CompareOptions
+  ): ComparisonResult;
+  encode(payload: FingerprintPayload): string;
+  decode(token: string): FingerprintPayload;
+}
+
+export function createGlance(options?: GlanceOptions): GlanceInstance;
+export function scan(options?: GlanceOptions): Promise<ScanResult>;
+export function compare(
+  local: ComparableInput,
+  remote: ComparableInput,
+  options?: CompareOptions
+): ComparisonResult;
+export function encodeToken(payload: FingerprintPayload, prefix?: string): string;
+export function decodeToken(token: string, expectedPrefix?: string): FingerprintPayload;
+export function sha256Hex(input: string | Uint8Array): string;
+export function computeSimHash64(tokens: Array<[string, number]>): string;
+export function hammingHex64(a: string, b: string): number;
+export function buildIpShingles(profile: Partial<FingerprintPayload>): Array<[string, number]>;
+export function fuzzyIpSimilarity(
+  a: Partial<FingerprintPayload>,
+  b: Partial<FingerprintPayload>,
+  options?: { cgnatPenalty?: number }
+): FuzzyIpSimilarityResult;
+
+declare const GlanceFP: {
+  createGlance: typeof createGlance;
+  scan: typeof scan;
+  compare: typeof compare;
+  encodeToken: typeof encodeToken;
+  decodeToken: typeof decodeToken;
+  sha256Hex: typeof sha256Hex;
+  computeSimHash64: typeof computeSimHash64;
+  hammingHex64: typeof hammingHex64;
+  buildIpShingles: typeof buildIpShingles;
+  fuzzyIpSimilarity: typeof fuzzyIpSimilarity;
+};
+
+export default GlanceFP;
