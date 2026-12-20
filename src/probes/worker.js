@@ -35,7 +35,8 @@ export async function probeWorker(timeout = 900) {
 
     return { supported: true, mismatches };
   } catch (err) {
-    return { supported: false, mismatches: [], error: err?.message || 'WORKER_ERR' };
+    const message = err?.message || 'WORKER_ERR';
+    return { supported: false, mismatches: [], timedOut: message === 'TIMEOUT', error: message };
   } finally {
     clearTimeout(timer);
     try { worker?.terminate(); } catch {}

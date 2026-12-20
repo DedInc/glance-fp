@@ -39,10 +39,11 @@ const EMPTY_NET = {
   isMobile: false,
   isProxy: false,
   source: 'error',
+  timedOut: false,
 };
 
-const EMPTY_STUN = { supported: false, blocked: false, srflxIps: [], hostIps: [], mdns: 0 };
-const EMPTY_WORKER = { supported: false, mismatches: [] };
+const EMPTY_STUN = { supported: false, blocked: false, srflxIps: [], hostIps: [], mdns: 0, timedOut: false };
+const EMPTY_WORKER = { supported: false, mismatches: [], timedOut: false };
 const DISABLED_WEBGL = {
   supported: false,
   unmaskedRenderer: '',
@@ -53,7 +54,41 @@ const DISABLED_WEBGL = {
   aluSlice: 'DISABLED',
   runs: 0,
 };
-const EMPTY_AUDIO = { sampleRate: 0, maxChannels: 0, noiseDetected: false, blocked: false };
+const EMPTY_AUDIO = { sampleRate: 0, maxChannels: 0, noiseDetected: false, blocked: false, timedOut: false };
+
+function buildTimeoutFallback(base) {
+  return (err) => {
+    const message = err?.message || 'TIMEOUT';
+    return {
+      ...base,
+      timedOut: message === 'TIMEOUT',
+      error: message,
+    };
+  };
+}
+
+const GL_PARAM_ORDER = [
+  'MAX_TEXTURE_SIZE',
+  'MAX_RENDERBUFFER_SIZE',
+  'MAX_CUBE_MAP_TEXTURE_SIZE',
+  'MAX_VERTEX_ATTRIBS',
+  'MAX_TEXTURE_IMAGE_UNITS',
+  'MAX_COMBINED_TEXTURE_IMAGE_UNITS',
+  'MAX_VIEWPORT_DIMS',
+  'ALIASED_POINT_SIZE_RANGE',
+  'MAX_SAMPLES',
+  'MAX_3D_TEXTURE_SIZE',
+  'MAX_ARRAY_TEXTURE_LAYERS',
+  'MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS',
+  'MAX_VERTEX_UNIFORM_COMPONENTS',
+  'MAX_FRAGMENT_UNIFORM_COMPONENTS',
+];
+
+function extractGlParamVector(params) {
+  if (!params || typeof params !== 'object') return null;
+  const vec = GL_PARAM_ORDER.map((k) => (k in params ? params[k] : null));
+  return vec.some((v) => v !== null) ? vec : null;
+}
 
 function resolveGlScenes(cfg, traps, webgl) {
   if (!cfg.webgl) return 'DISABLED';
@@ -74,22 +109,22 @@ export async function runScan(options = {}) {
   // 1. Launch all async I/O, worker, media, and audio tasks immediately
   const netPromise = withTimeout(
     () => probeNetwork(cfg.network),
-    () => ({ ...EMPTY_NET }),
+    buildTimeoutFallback(EMPTY_NET),
     Math.max(cfg.timeout, cfg.network.timeout + 1200)
   );
   const stunPromise = withTimeout(
     () => probeWebRTC(cfg.webrtc),
-    () => ({ ...EMPTY_STUN }),
+    buildTimeoutFallback(EMPTY_STUN),
     Math.min(cfg.timeout, (cfg.webrtc.timeout || 900) + 600)
   );
   const workerPromise = cfg.worker
-    ? withTimeout(() => probeWorker(900), () => ({ ...EMPTY_WORKER }), 1200)
+    ? withTimeout(() => probeWorker(1500), buildTimeoutFallback(EMPTY_WORKER), Math.min(cfg.timeout, 1800))
     : Promise.resolve({ ...EMPTY_WORKER });
   const mediaPromise = cfg.media
     ? withTimeout(probeMedia, 'unsupported', Math.min(cfg.timeout, 2000))
     : Promise.resolve('disabled');
   const audioPromise = cfg.audio
-    ? withTimeout(probeAudio, () => ({ ...EMPTY_AUDIO }), Math.min(cfg.timeout, 1500))
+    ? withTimeout(probeAudio, buildTimeoutFallback(EMPTY_AUDIO), Math.min(cfg.timeout, 2000))
     : Promise.resolve({ ...EMPTY_AUDIO });
 
   // 2. Run synchronous local probes while async I/O is in flight
@@ -121,9 +156,9 @@ export async function runScan(options = {}) {
 
   const glScenes = resolveGlScenes(cfg, traps, webgl);
 
+  // Silicon ID excludes mutable WebGL limits (e.g. MAX_SAMPLES) so spoofing 1 param doesn't break SIL
   const siliconDigest = sha256Hex(
     [
-      webgl.paramsSlice || 'nogl',
       webgl.precSlice || 'noprec',
       glScenes,
       cpu.arch,
@@ -140,7 +175,8 @@ export async function runScan(options = {}) {
     sliceHash(siliconDigest, 'xorFold').toUpperCase();
 
   const ipShingles = buildIpShingles({ ipv4, ipv6, stunIps: stun.srflxIps, asn: net.asn, city: net.city });
-  const fuzzyIpId = 'FIP-' + computeSimHash64(ipShingles).toUpperCase();
+  const fuzzyIpId =
+    ipShingles.length > 0 ? 'FIP-' + computeSimHash64(ipShingles).toUpperCase() : 'FIP-OFFLINE';
 
   const simTokens = [
     ['glp:' + webgl.paramsSlice, 10],
@@ -163,6 +199,7 @@ export async function runScan(options = {}) {
     fip: fuzzyIpId,
     sim: simHash,
     glp: webgl.paramsSlice || '',
+    glpv: extractGlParamVector(webgl.params),
     glpr: webgl.precSlice || '',
     gls: glScenes,
     isa: `${cpu.arch}/${cpu.hasFma ? 1 : 0}`,
