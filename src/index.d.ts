@@ -107,6 +107,102 @@ export interface FingerprintPayload {
   ua: string;
 }
 
+export interface TrapsSignal {
+  c2dNoise: boolean;
+  c2dBlocked: boolean;
+  c2dSolidDev: number;
+  glNoise: boolean;
+  glBlocked: boolean;
+  glSolidDev: number;
+  glSemiColors: number;
+  hookTamper: boolean;
+}
+
+export interface NetworkSignal {
+  ipv4: string | null;
+  ipv6: string | null;
+  asn: string | null;
+  isp: string | null;
+  city: string | null;
+  country: string | null;
+  colo: string | null;
+  warp: string | null;
+  clockOffsetMs: number | null;
+  cfRttMs: number | null;
+  isMobile: boolean;
+  isProxy: boolean;
+  source: string;
+}
+
+export interface WebRTCSignal {
+  supported: boolean;
+  blocked: boolean;
+  srflxIps: string[];
+  hostIps: string[];
+  mdns: number;
+  error?: string;
+}
+
+export interface WorkerSignal {
+  supported: boolean;
+  mismatches: string[];
+  error?: string;
+}
+
+export interface WebGLSignal {
+  supported: boolean;
+  unmaskedRenderer: string;
+  params: Record<string, number | number[] | null>;
+  paramsSlice: string;
+  precSlice: string;
+  texSlice: string;
+  aluSlice: string;
+  runs: number;
+  error?: string;
+}
+
+export interface CpuCacheSignal {
+  r96: number;
+  r256: number;
+  r4M: number;
+  runs: number;
+}
+
+export interface CpuSignal {
+  cores: number;
+  arch: string;
+  hasFma: boolean;
+  cache: CpuCacheSignal;
+}
+
+export interface AudioSignal {
+  sampleRate: number;
+  maxChannels: number;
+  noiseDetected: boolean;
+  blocked: boolean;
+}
+
+export interface EnvSignal {
+  screen: [number, number, number, number, number, string, string, string, string];
+  tz: string;
+  tzOff: number;
+  rawLangs: string[];
+  baseLangs: string[];
+  uaClass: string;
+}
+
+export interface ScanSignals {
+  traps: TrapsSignal;
+  net: NetworkSignal;
+  stun: WebRTCSignal;
+  worker: WorkerSignal;
+  webgl: WebGLSignal;
+  cpu: CpuSignal;
+  media: string;
+  audio: AudioSignal;
+  env: EnvSignal;
+}
+
 export interface ScanResult {
   siliconId: string;
   hardwareId: string;
@@ -117,17 +213,7 @@ export interface ScanResult {
   elapsedMs: number;
   flags: AuditFlag[];
   payload: FingerprintPayload;
-  signals: {
-    traps: Record<string, unknown>;
-    net: Record<string, unknown>;
-    stun: Record<string, unknown>;
-    worker: Record<string, unknown>;
-    webgl: Record<string, unknown>;
-    cpu: Record<string, unknown>;
-    media: string;
-    audio: Record<string, unknown>;
-    env: Record<string, unknown>;
-  };
+  signals: ScanSignals;
 }
 
 export interface FuzzyIpSimilarityResult {

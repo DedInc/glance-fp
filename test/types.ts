@@ -33,7 +33,10 @@ async function checkTypes(): Promise<void> {
   const dist: number = hammingHex64(sim, sim);
   const shingles = buildIpShingles(a.payload);
   const ipSim = fuzzyIpSimilarity(a.payload, b.payload);
-  void [GlanceFP, cmp, cmp2, digest, dist, shingles, ipSim];
+  const cacheRuns: number = a.signals.cpu.cache.runs;
+  const uaClass: string = a.signals.env.uaClass;
+  const mismatches: string[] = a.signals.worker.mismatches;
+  void [GlanceFP, cmp, cmp2, digest, dist, shingles, ipSim, cacheRuns, uaClass, mismatches];
 }
 
 void checkTypes;
