@@ -50,8 +50,8 @@ const fp = await scan();
 
 console.log(fp.siliconId);   // "SIL-A1B2C3D4-E5F60718"
 console.log(fp.hardwareId);  // "HWC-90ABCDEF"
-console.log(fp.fuzzyIpId);   // "FIP-1234567890ABCDEF"
-console.log(fp.tampered);    // true if Canvas/WebGL/Audio noise or API blocks were caught
+console.log(fp.fuzzyIpId);   // "FIP-1234567890ABCDEF" (or "FIP-OFFLINE" when offline)
+console.log(fp.tampered);    // true if noise, blocks, worker mismatch, prototype tamper, GPU spoof, or STUN leak were caught
 console.log(fp.flags);       // [{ code: "WEBGL_NOISE", level: "error", message: "..." }]
 console.log(fp.token);       // "GFP1.eyJ2Ijo0LC..."
 ```
@@ -100,7 +100,7 @@ By default, `scan()` performs client-side requests to third-party endpoints to r
 
 - `https://api.ipify.org?format=json` (IPv4)
 - `https://api64.ipify.org?format=json` (IPv6/IPv4)
-- `https://ipwho.is/` and fallback `https://free.freeipapi.com/api/v1/json` (ASN, ISP, city, proxy/mobile flags — note: free `ipwho.is` omits `security` proxy/VPN/mobile flags; use a fallback/custom backend for reliable proxy detection)
+- `https://ipwho.is/` and hedged fallback `https://free.freeipapi.com/api/v1/json` (starts after 450ms or immediately on primary failure; note: free `ipwho.is` omits `security` proxy/VPN/mobile flags — use a fallback/custom backend for reliable proxy detection)
 - `https://one.one.one.one/cdn-cgi/trace` (Cloudflare colo & UTC clock offset)
 - `stun:stun.l.google.com:19302` (WebRTC ICE server-reflexive IP)
 
@@ -143,9 +143,9 @@ All options are optional and can be passed to `createGlance(options)` or `scan(o
 | `tokenPrefix` | `string` | `'GFP1'` | Prefix used when encoding and validating tokens. |
 | `cacheBenchmark` | `boolean` | `false` | Run optional CPU L1/L2/L3 pointer-chasing ratios (`payload.cac` is informational only and not used in ID/scoring). |
 | `worker` | `boolean` | `true` | Spawn a transient Blob Worker to check `cores`/`platform`/`tz`/`ua` consistency. |
-| `webgl` | `boolean` | `true` | Collect WebGL limits, shader precision, and deterministic texture/ALU shader hashes. |
+| `webgl` | `boolean` | `true` | Collect WebGL limits (`glpv` vector for fuzzy matching), shader precision, and deterministic texture/ALU shader hashes (`siliconId` excludes mutable limits). |
 | `media` | `boolean` | `true` | Probe 12 hardware video decoder profiles (1080p/4K/4K HDR/8K) in parallel. |
-| `audio` | `boolean` | `true` | Probe `AudioContext` specs and `OfflineAudioContext` buffer noise. |
+| `audio` | `boolean` | `true` | Probe `AudioContext` specs and multi-trap `OfflineAudioContext` noise (constant buffer, double-read/`copyFromChannel`, compressor silence & DC jitter, oscillator determinism & phase cancellation). |
 | `traps` | `boolean` | `true` | Run Canvas2D/WebGL noise traps and native prototype tampering checks. |
 | `network` | `boolean \| object` | `{ enabled: true, timeout: 1800, endpoints }` | Toggle or customize IP/ASN/geo endpoints, timeouts, and `transformGeo`. |
 | `webrtc` | `boolean \| object` | `{ enabled: true, timeout: 900, iceServers }` | Toggle or customize STUN servers for WebRTC candidate probing. |
@@ -169,10 +169,12 @@ All options are optional and can be passed to `createGlance(options)` or `scan(o
 
 - `CANVAS2D_BLOCKED`, `CANVAS2D_NOISE`
 - `WEBGL_BLOCKED`, `WEBGL_NOISE`
-- `AUDIO_BLOCKED`, `AUDIO_NOISE`
-- `WEBRTC_BLOCKED`, `STUN_IP_LEAK`
+- `AUDIO_BLOCKED`, `AUDIO_NOISE` (includes diagnostic `noiseReason` when available)
+- `WEBRTC_BLOCKED`, `STUN_IP_LEAK` (IPv4, IPv6, and IPv4→public-IPv6 leaks)
 - `PROTOTYPE_TAMPER`, `WORKER_MISMATCH`, `GPU_STRING_SPOOF`
 - `MOBILE_CGNAT`, `PROXY_OR_VPN`
+
+Async probes (`signals.net`, `signals.stun`, `signals.worker`, `signals.audio`) also report `timedOut` and `error` when a probe times out instead of failing silently.
 
 ## License
 
