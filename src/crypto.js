@@ -12,6 +12,9 @@ const SHA_K = new Uint32Array([
 const SHA_W = new Uint32Array(64);
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const HEX_RE = /^[0-9a-f]+$/i;
+const POP4 = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+const SIMHASH128_SEEDS = [0x9e3779b9, 0x517cc1b7, 0x243f6a88, 0x85a308d3];
 
 /**
  * Synchronous pure-JS SHA-256 returning a 64-char lowercase hex digest.
@@ -114,14 +117,17 @@ export function mix32(str, seed) {
  * Computes a 64-bit weighted SimHash returned as a 16-char lowercase hex string.
  */
 export function computeSimHash64(tokens) {
-  const acc = new Int32Array(64);
-  for (const [token, weight] of tokens) {
-    if (!token || weight <= 0) continue;
-    const lo = mix32(token, 0x9e3779b9);
-    const hi = mix32(token, 0x517cc1b7);
-    for (let bit = 0; bit < 32; bit++) {
-      acc[bit] += (lo >>> bit) & 1 ? weight : -weight;
-      acc[bit + 32] += (hi >>> bit) & 1 ? weight : -weight;
+  const acc = new Float64Array(64);
+  if (Array.isArray(tokens)) {
+    for (const [token, weight] of tokens) {
+      if (!token || !Number.isFinite(weight) || weight <= 0) continue;
+      const key = String(token);
+      const lo = mix32(key, SIMHASH128_SEEDS[0]);
+      const hi = mix32(key, SIMHASH128_SEEDS[1]);
+      for (let bit = 0; bit < 32; bit++) {
+        acc[bit] += (lo >>> bit) & 1 ? weight : -weight;
+        acc[bit + 32] += (hi >>> bit) & 1 ? weight : -weight;
+      }
     }
   }
 
@@ -137,19 +143,88 @@ export function computeSimHash64(tokens) {
 }
 
 /**
+ * Computes a 128-bit weighted SimHash returned as a 32-char lowercase hex string.
+ * Supports fractional weights and returns all-zero hex when no positive-weight tokens are provided.
+ */
+export function computeSimHash128(tokens) {
+  const acc = new Float64Array(128);
+  let totalWeight = 0;
+  if (Array.isArray(tokens)) {
+    for (const [token, weight] of tokens) {
+      if (!token || !Number.isFinite(weight) || weight <= 0) continue;
+      totalWeight += weight;
+      const key = String(token);
+      for (let s = 0; s < 4; s++) {
+        const w = mix32(key, SIMHASH128_SEEDS[s]);
+        const base = s * 32;
+        for (let bit = 0; bit < 32; bit++) {
+          acc[base + bit] += (w >>> bit) & 1 ? weight : -weight;
+        }
+      }
+    }
+  }
+
+  if (totalWeight <= 0) return '0'.repeat(32);
+
+  let hex = '';
+  for (let nib = 0; nib < 32; nib++) {
+    let val = 0;
+    for (let k = 0; k < 4; k++) {
+      if (acc[nib * 4 + k] >= 0) val |= 1 << k;
+    }
+    hex += val.toString(16);
+  }
+  return hex;
+}
+
+/**
+ * Computes bitwise Hamming distance between two equal-length hex strings (e.g. 64-bit or 128-bit).
+ * Returns max bit length on malformed or mismatched inputs.
+ */
+export function hammingHex(a, b) {
+  const maxBits = Math.max(typeof a === 'string' ? a.length : 0, typeof b === 'string' ? b.length : 0) * 4;
+  if (
+    typeof a !== 'string' ||
+    typeof b !== 'string' ||
+    a.length === 0 ||
+    a.length !== b.length ||
+    !HEX_RE.test(a) ||
+    !HEX_RE.test(b)
+  ) {
+    return maxBits;
+  }
+
+  let dist = 0;
+  for (let i = 0; i < a.length; i++) {
+    dist += POP4[parseInt(a[i], 16) ^ parseInt(b[i], 16)];
+  }
+  return dist;
+}
+
+/**
  * Computes bitwise Hamming distance between two 64-bit hex strings (0..64).
  */
 export function hammingHex64(a, b) {
-  if (!a || !b || a.length !== 16 || b.length !== 16) return 64;
-  let dist = 0;
-  for (let i = 0; i < 16; i++) {
-    let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
-    while (x) {
-      dist += x & 1;
-      x >>= 1;
-    }
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== 16 || b.length !== 16) return 64;
+  return hammingHex(a, b);
+}
+
+/**
+ * Splits a SimHash hex string into indexed LSH bands (default 8 bands of 16 bits for 128-bit hex)
+ * for O(1) candidate lookup in databases or inverted indexes.
+ */
+export function simHashBands(hex, bandCount = 8) {
+  if (typeof hex !== 'string' || hex.length === 0 || !HEX_RE.test(hex)) return [];
+  if (!Number.isInteger(bandCount) || bandCount <= 0 || hex.length % bandCount !== 0) {
+    throw new RangeError(`bandCount (${bandCount}) must be a positive divisor of hex length (${hex.length})`);
   }
-  return dist;
+  const norm = hex.toLowerCase();
+  const width = norm.length / bandCount;
+  const bands = [];
+  for (let i = 0; i < bandCount; i++) {
+    bands.push(`${i}:${norm.slice(i * width, (i + 1) * width)}`);
+  }
+  return bands;
 }
 
 /**
