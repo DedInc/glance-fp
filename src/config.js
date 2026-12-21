@@ -9,7 +9,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   webgl: true,
   media: true,
   audio: true,
+  fonts: true,
   traps: true,
+  lsh: {
+    bands: 8,
+  },
   network: {
     enabled: true,
     timeout: 1800,
@@ -86,6 +90,12 @@ function mergeWebRTC(baseRtc, overrideRtc) {
   };
 }
 
+function mergeLsh(baseLsh, overrideLsh) {
+  const rawBands = overrideLsh?.bands ?? baseLsh?.bands ?? 8;
+  const bands = Number.isInteger(rawBands) && rawBands > 0 && 32 % rawBands === 0 ? rawBands : 8;
+  return { bands };
+}
+
 /**
  * Deeply merges user options over a base configuration (defaults to DEFAULT_CONFIG).
  * Supports boolean shorthands (`network: false`, `webrtc: false`) and strict endpoint replacement.
@@ -101,7 +111,9 @@ export function resolveConfig(options = {}, base = DEFAULT_CONFIG) {
     webgl: options.webgl ?? base.webgl,
     media: options.media ?? base.media,
     audio: options.audio ?? base.audio,
+    fonts: options.fonts ?? base.fonts,
     traps: options.traps ?? base.traps,
+    lsh: mergeLsh(base.lsh, options.lsh),
     network: mergeNetwork(base.network, options.network),
     webrtc: mergeWebRTC(base.webrtc, options.webrtc),
     compare: {

@@ -2,7 +2,14 @@ import { resolveConfig } from './config.js';
 import { runScan } from './scanner.js';
 import { compare } from './compare.js';
 import { encodeToken, decodeToken } from './token.js';
-import { sha256Hex, computeSimHash64, hammingHex64 } from './crypto.js';
+import {
+  sha256Hex,
+  computeSimHash64,
+  computeSimHash128,
+  hammingHex,
+  hammingHex64,
+  simHashBands,
+} from './crypto.js';
 import { fuzzyIpSimilarity, buildIpShingles } from './fuzzy-ip.js';
 
 /**
@@ -59,7 +66,10 @@ export {
   decodeToken,
   sha256Hex,
   computeSimHash64,
+  computeSimHash128,
+  hammingHex,
   hammingHex64,
+  simHashBands,
   fuzzyIpSimilarity,
   buildIpShingles,
 };
@@ -72,7 +82,10 @@ export default {
   decodeToken,
   sha256Hex,
   computeSimHash64,
+  computeSimHash128,
+  hammingHex,
   hammingHex64,
+  simHashBands,
   fuzzyIpSimilarity,
   buildIpShingles,
 };

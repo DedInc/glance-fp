@@ -1,4 +1,4 @@
-import { sha256Hex, sliceHash, computeSimHash64 } from './crypto.js';
+import { sha256Hex, sliceHash, computeSimHash64, computeSimHash128, simHashBands } from './crypto.js';
 import { buildIpShingles } from './fuzzy-ip.js';
 import { evaluateFlags, hasTamperFlag } from './audit.js';
 import { encodeToken } from './token.js';
@@ -9,6 +9,7 @@ import { probeWebGL } from './probes/webgl.js';
 import { probeCPU } from './probes/cpu.js';
 import { probeMedia } from './probes/media.js';
 import { probeAudio } from './probes/audio.js';
+import { probeFonts, EMPTY_FONTS } from './probes/fonts.js';
 import { probeEnv } from './probes/env.js';
 import { probeWorker } from './probes/worker.js';
 import { probeNetwork } from './probes/network.js';
@@ -51,6 +52,7 @@ const DISABLED_WEBGL = {
   supported: false,
   unmaskedRenderer: '',
   params: {},
+  precision: {},
   paramsSlice: 'disabled',
   precSlice: 'disabled',
   texSlice: 'DISABLED',
@@ -58,6 +60,8 @@ const DISABLED_WEBGL = {
   runs: 0,
 };
 const EMPTY_AUDIO = { sampleRate: 0, maxChannels: 0, noiseDetected: false, blocked: false, timedOut: false };
+const NON_CLEAN_GL_SLICE_RE = /^(?:ERR|NOISED|BLOCKED|DISABLED)$/i;
+const CPU_CORE_THRESHOLDS = [2, 4, 6, 8, 12, 16, 24, 32];
 
 function buildTimeoutFallback(base) {
   return (err) => {
@@ -102,6 +106,151 @@ function resolveGlScenes(cfg, traps, webgl) {
 }
 
 /**
+ * Builds atomic, thermometer-encoded hardware/OS tokens for the 128-bit `hwSimHash`.
+ * Strictly excludes network, IP, ASN, city, timezone, language, and UA signals.
+ */
+export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts, traps, flags }) {
+  const tokens = [];
+  const safeTraps = traps || EMPTY_TRAPS;
+  const hasWebGpuSpoof = Array.isArray(flags) && flags.some((f) => f?.code === 'WEBGPU_SPOOF');
+
+  // 1. WebGL atomic params, atomic shader precision formats, and clean shader scenes
+  if (webgl?.supported && !safeTraps.glBlocked) {
+    if (webgl.params && typeof webgl.params === 'object') {
+      for (const key of GL_PARAM_ORDER) {
+        const val = webgl.params[key];
+        if (val == null) continue;
+        const encoded = Array.isArray(val) ? val.join(',') : String(val);
+        tokens.push([`glp:${key}:${encoded}`, 1.5]);
+      }
+    }
+
+    if (webgl.precision && typeof webgl.precision === 'object') {
+      for (const shaderType of Object.keys(webgl.precision)) {
+        const precMap = webgl.precision[shaderType];
+        if (!precMap || typeof precMap !== 'object') continue;
+        for (const precType of Object.keys(precMap)) {
+          const fmt = precMap[precType];
+          if (Array.isArray(fmt) && fmt.length === 3) {
+            tokens.push([`glpr:${shaderType}:${precType}:${fmt.join(',')}`, 1]);
+          }
+        }
+      }
+    }
+
+    if (!safeTraps.glNoise) {
+      if (webgl.texSlice && !NON_CLEAN_GL_SLICE_RE.test(webgl.texSlice)) {
+        tokens.push([`gl_tex:${webgl.texSlice}`, 4]);
+      }
+      if (webgl.aluSlice && !NON_CLEAN_GL_SLICE_RE.test(webgl.aluSlice)) {
+        tokens.push([`gl_alu:${webgl.aluSlice}`, 4]);
+      }
+    }
+  }
+
+  // 2. WebGPU atomic adapter info, features, limits, and 16 quantized compute chunks
+  if (webgpu?.supported && !webgpu.isFallback && !hasWebGpuSpoof) {
+    if (webgpu.vendor) tokens.push([`wgpu_vendor:${webgpu.vendor}`, 2]);
+    if (webgpu.architecture) tokens.push([`wgpu_arch:${webgpu.architecture}`, 2]);
+    if (typeof webgpu.subgroupMinSize === 'number') {
+      tokens.push([`wgpu_sg_min:${webgpu.subgroupMinSize}`, 1]);
+    }
+    if (typeof webgpu.subgroupMaxSize === 'number') {
+      tokens.push([`wgpu_sg_max:${webgpu.subgroupMaxSize}`, 1]);
+    }
+
+    if (Array.isArray(webgpu.features) && webgpu.features.length > 0) {
+      const featWeight = Math.min(1, 8 / webgpu.features.length);
+      for (const feat of webgpu.features) {
+        if (feat) tokens.push([`wgpu_feat:${feat}`, featWeight]);
+      }
+    }
+
+    if (webgpu.limits && typeof webgpu.limits === 'object') {
+      for (const key of Object.keys(webgpu.limits)) {
+        const val = webgpu.limits[key];
+        if (val != null) tokens.push([`wgpu_lim:${key}:${val}`, 1]);
+      }
+    }
+
+    if (Array.isArray(webgpu.computeChunks) && webgpu.computeChunks.length > 0) {
+      for (let i = 0; i < webgpu.computeChunks.length; i++) {
+        const chunk = webgpu.computeChunks[i];
+        if (chunk) tokens.push([`wgpu_c${i}:${chunk}`, 1]);
+      }
+    }
+    if (webgpu.computeHash) {
+      tokens.push([`wgpu_hash:${webgpu.computeHash}`, 2]);
+    }
+  }
+
+  // 3. Media codecs (12 profiles) with thermometer encoding: 2 vs 3 preserves 67% overlap
+  if (typeof media === 'string' && media.length === 12) {
+    for (let i = 0; i < 12; i++) {
+      const ch = media[i];
+      if (ch === '1' || ch === '2' || ch === '3') {
+        const level = Number(ch);
+        if (level >= 1) tokens.push([`mc:${i}:>=1`, 0.6]);
+        if (level >= 2) tokens.push([`mc:${i}:>=2`, 0.6]);
+        if (level >= 3) tokens.push([`mc:${i}:>=3`, 0.6]);
+      }
+    }
+  }
+
+  // 4. Audio hardware specs (split sampleRate & maxChannels)
+  if (audio && !audio.blocked && !audio.timedOut) {
+    if (audio.sampleRate > 0) tokens.push([`aud_sr:${audio.sampleRate}`, 4]);
+    if (audio.maxChannels > 0 && !audio.noiseDetected) {
+      tokens.push([`aud_ch:${audio.maxChannels}`, 3]);
+    }
+  }
+
+  // 5. CPU architecture, FMA, thermometer cores, and coarse cache ratio buckets
+  if (cpu) {
+    if (cpu.arch) tokens.push([`cpu_arch:${cpu.arch}`, 6]);
+    tokens.push([`cpu_fma:${cpu.hasFma ? 1 : 0}`, 4]);
+    if (typeof cpu.cores === 'number' && cpu.cores > 0) {
+      for (const threshold of CPU_CORE_THRESHOLDS) {
+        if (cpu.cores >= threshold) tokens.push([`cpu_cores:>=${threshold}`, 1]);
+      }
+    }
+    if (cpu.cache && cpu.cache.runs > 0) {
+      if (cpu.cache.r96 > 0) tokens.push([`cpu_c96:${Math.round(cpu.cache.r96 * 2) / 2}`, 1]);
+      if (cpu.cache.r256 > 0) tokens.push([`cpu_c256:${Math.round(cpu.cache.r256 * 2) / 2}`, 1]);
+      if (cpu.cache.r4M > 0) tokens.push([`cpu_c4m:${Math.round(cpu.cache.r4M)}`, 1]);
+    }
+  }
+
+  // 6. Soft low-weight screen tokens (external monitor or resize won't break hash)
+  const scr = env?.screen;
+  if (Array.isArray(scr) && scr.length >= 9 && scr[0] > 0 && scr[1] > 0) {
+    if (scr[5]) tokens.push([`scr_gamut:${scr[5]}`, 1]);
+    if (scr[6]) tokens.push([`scr_hdr:${scr[6]}`, 1]);
+    if (typeof scr[4] === 'number' && scr[4] > 0) {
+      tokens.push([`scr_dpr:${Math.round(scr[4] * 2) / 2}`, 1]);
+    }
+    if (scr[8]) tokens.push([`scr_ptr:${scr[8]}`, 1]);
+    tokens.push([`scr_res:${scr[0]}x${scr[1]}`, 1]);
+  }
+
+  // 7. Installed user fonts (capped total weight 20, skipped under Canvas2D noise/block)
+  if (
+    fonts?.supported &&
+    Array.isArray(fonts.fonts) &&
+    fonts.fonts.length > 0 &&
+    !safeTraps.c2dNoise &&
+    !safeTraps.c2dBlocked
+  ) {
+    const fontWeight = Math.min(1, 20 / fonts.fonts.length);
+    for (const fontName of fonts.fonts) {
+      if (fontName) tokens.push([`font:${fontName}`, fontWeight]);
+    }
+  }
+
+  return tokens;
+}
+
+/**
  * Runs all enabled hardware, anti-detect, and network probes with maximum parallelism.
  * Async I/O probes are kicked off before synchronous GPU/CPU work so they overlap in wall-clock time.
  */
@@ -129,6 +278,7 @@ export async function runScan(options = {}) {
   const traps = cfg.traps ? probeTraps() : { ...EMPTY_TRAPS };
   const webgl = cfg.webgl ? probeWebGL(traps.glNoise) : { ...DISABLED_WEBGL };
   const cpu = probeCPU({ cacheBenchmark: cfg.cacheBenchmark });
+  const fonts = cfg.fonts && !traps.c2dBlocked ? probeFonts() : { ...EMPTY_FONTS };
 
   // 3. Start local async probes after synchronous GPU work so their timers get a fresh budget.
   const workerPromise = cfg.worker
@@ -196,6 +346,7 @@ export async function runScan(options = {}) {
   const fuzzyIpId =
     ipShingles.length > 0 ? 'FIP-' + computeSimHash64(ipShingles).toUpperCase() : 'FIP-OFFLINE';
 
+  // Legacy 64-bit combined SimHash kept for v1.1.0 backward compatibility
   const simTokens = [
     ['glp:' + webgl.paramsSlice, 10],
     ['mc:' + media, 12],
@@ -206,6 +357,11 @@ export async function runScan(options = {}) {
   ];
   for (const lang of env.baseLangs) simTokens.push(['blang:' + lang, 3]);
   const simHash = computeSimHash64(simTokens);
+
+  // v1.1.1: 128-bit hardware-only LSH SimHash + indexed LSH bands (isolated from IP/tz/lang)
+  const hwSimTokens = buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts, traps, flags });
+  const hwSimHash = computeSimHash128(hwSimTokens);
+  const hwBands = simHashBands(hwSimHash, cfg.lsh.bands);
 
   const tampered = hasTamperFlag(flags);
   const wgcParts = [webgpu.computeHash, webgpu.featuresHash, webgpu.limitsHash];
@@ -220,6 +376,7 @@ export async function runScan(options = {}) {
     hwc: hardwareId,
     fip: fuzzyIpId,
     sim: simHash,
+    hsh: hwSimHash,
     glp: webgl.paramsSlice || '',
     glpv: extractGlParamVector(webgl.params),
     glpr: webgl.precSlice || '',
@@ -246,6 +403,7 @@ export async function runScan(options = {}) {
     noise: tampered,
     ua: env.uaClass,
     ...(wgc ? { wgc } : {}),
+    ...(fonts.hash ? { fnt: fonts.hash } : {}),
   };
 
   const token = encodeToken(payload, cfg.tokenPrefix);
@@ -255,11 +413,13 @@ export async function runScan(options = {}) {
     hardwareId,
     fuzzyIpId,
     simHash,
+    hwSimHash,
+    hwBands,
     token,
     tampered,
     elapsedMs: +(nowMs() - startMs).toFixed(1),
     flags,
     payload,
-    signals: { traps, net, stun, worker, webgl, webgpu, cpu, media, audio, env },
+    signals: { traps, net, stun, worker, webgl, webgpu, cpu, media, audio, fonts, env },
   };
 }

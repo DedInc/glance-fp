@@ -37,7 +37,10 @@ const PUBLIC_EXPORTS = [
   'decodeToken',
   'sha256Hex',
   'computeSimHash64',
+  'computeSimHash128',
+  'hammingHex',
   'hammingHex64',
+  'simHashBands',
   'fuzzyIpSimilarity',
   'buildIpShingles',
 ];
