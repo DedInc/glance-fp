@@ -241,7 +241,7 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
     !safeTraps.c2dNoise &&
     !safeTraps.c2dBlocked
   ) {
-    const fontWeight = Math.min(1, Math.sqrt(15 / fonts.fonts.length));
+    const fontWeight = Math.min(1, 20 / fonts.fonts.length);
     for (const fontName of fonts.fonts) {
       if (fontName) tokens.push([`font:${fontName}`, fontWeight]);
     }
