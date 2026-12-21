@@ -30,6 +30,10 @@ export interface WebRTCOptions {
   iceServers?: RTCIceServer[];
 }
 
+export interface LshOptions {
+  bands?: number;
+}
+
 export interface CompareOptions {
   rareLanguages?: string[];
   cgnatPenalty?: number;
@@ -45,7 +49,9 @@ export interface GlanceOptions {
   webgl?: boolean;
   media?: boolean;
   audio?: boolean;
+  fonts?: boolean;
   traps?: boolean;
+  lsh?: LshOptions;
   network?: boolean | NetworkOptions;
   webrtc?: boolean | WebRTCOptions;
   compare?: CompareOptions;
@@ -82,7 +88,10 @@ export interface FingerprintPayload {
   sil: string;
   hwc: string;
   fip: string;
+  /** @deprecated Legacy 64-bit combined SimHash kept for v1.1.0 compatibility; prefer `hsh`. */
   sim: string;
+  /** 128-bit hardware-only LSH SimHash (32-char lowercase hex). */
+  hsh?: string;
   glp: string;
   glpv?: Array<number | number[] | null> | null;
   glpr: string;
@@ -109,6 +118,7 @@ export interface FingerprintPayload {
   noise: boolean;
   ua: string;
   wgc?: string;
+  fnt?: string;
 }
 
 export interface TrapsSignal {
@@ -163,6 +173,7 @@ export interface WebGLSignal {
   supported: boolean;
   unmaskedRenderer: string;
   params: Record<string, number | number[] | null>;
+  precision: Record<string, Record<string, [number, number, number] | null>>;
   paramsSlice: string;
   precSlice: string;
   texSlice: string;
@@ -178,10 +189,13 @@ export interface WebGPUSignal {
   isFallback: boolean;
   subgroupMinSize: number | null;
   subgroupMaxSize: number | null;
+  features: string[];
   featuresHash: string | null;
   featuresCount: number;
+  limits: Record<string, number | null>;
   limitsHash: string | null;
   computeHash: string | null;
+  computeChunks: string[];
   computeMs: number | null;
   sampleF32: number[];
   timedOut?: boolean;
@@ -212,6 +226,14 @@ export interface AudioSignal {
   error?: string;
 }
 
+export interface FontsSignal {
+  supported: boolean;
+  fonts: string[];
+  count: number;
+  hash: string | null;
+  error?: string;
+}
+
 export interface EnvSignal {
   screen: [number, number, number, number, number, string, string, string, string];
   tz: string;
@@ -231,6 +253,7 @@ export interface ScanSignals {
   cpu: CpuSignal;
   media: string;
   audio: AudioSignal;
+  fonts: FontsSignal;
   env: EnvSignal;
 }
 
@@ -238,7 +261,12 @@ export interface ScanResult {
   siliconId: string;
   hardwareId: string;
   fuzzyIpId: string;
+  /** @deprecated Legacy 64-bit combined SimHash kept for v1.1.0 compatibility; prefer `hwSimHash`. */
   simHash: string;
+  /** 128-bit hardware-only LSH SimHash (32-char lowercase hex). */
+  hwSimHash: string;
+  /** Indexed LSH bands (default 8×16-bit bands) for O(1) candidate lookup. */
+  hwBands: string[];
   token: string;
   tampered: boolean;
   elapsedMs: number;
@@ -283,6 +311,8 @@ export interface ComparisonResult {
     fuzzyIpHamming: number;
   };
   simHashHamming: number;
+  hwSimHashHamming: number | null;
+  hwSimHashBits: 0 | 64 | 128;
   signals: {
     ip: number;
     network: number;
@@ -292,6 +322,7 @@ export interface ComparisonResult {
     gpuSilicon: number;
     hardwareCore: number;
     media: number;
+    hwSimHash: number;
     webgl: number;
   };
 }
@@ -320,7 +351,10 @@ export function encodeToken(payload: FingerprintPayload, prefix?: string): strin
 export function decodeToken(token: string, expectedPrefix?: string): FingerprintPayload;
 export function sha256Hex(input: string | Uint8Array): string;
 export function computeSimHash64(tokens: Array<[string, number]>): string;
+export function computeSimHash128(tokens: Array<[string, number]>): string;
+export function hammingHex(a: string, b: string): number;
 export function hammingHex64(a: string, b: string): number;
+export function simHashBands(hex: string, bandCount?: number): string[];
 export function buildIpShingles(profile: Partial<FingerprintPayload>): Array<[string, number]>;
 export function fuzzyIpSimilarity(
   a: Partial<FingerprintPayload>,
@@ -336,7 +370,10 @@ declare const GlanceFP: {
   decodeToken: typeof decodeToken;
   sha256Hex: typeof sha256Hex;
   computeSimHash64: typeof computeSimHash64;
+  computeSimHash128: typeof computeSimHash128;
+  hammingHex: typeof hammingHex;
   hammingHex64: typeof hammingHex64;
+  simHashBands: typeof simHashBands;
   buildIpShingles: typeof buildIpShingles;
   fuzzyIpSimilarity: typeof fuzzyIpSimilarity;
 };
