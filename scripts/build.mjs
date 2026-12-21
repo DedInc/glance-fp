@@ -21,6 +21,7 @@ const MODULE_ORDER = [
   'probes/cpu.js',
   'probes/media.js',
   'probes/audio.js',
+  'probes/fonts.js',
   'probes/env.js',
   'probes/worker.js',
   'probes/network.js',

@@ -35,10 +35,13 @@ export const EMPTY_WEBGPU = {
   isFallback: false,
   subgroupMinSize: null,
   subgroupMaxSize: null,
+  features: [],
   featuresHash: null,
   featuresCount: 0,
+  limits: {},
   limitsHash: null,
   computeHash: null,
+  computeChunks: [],
   computeMs: null,
   sampleF32: [],
 };
@@ -52,8 +55,46 @@ function fnv1a32(bytes) {
   return hash.toString(16).padStart(8, '0');
 }
 
+function fnv1a32Ascii(str) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i) & 0xff;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
 /**
- * Probes WebGPU adapter metadata, capability hashes, and a deterministic WGSL compute signature.
+ * Splits a 256-float WGSL compute buffer into 16 quantized chunks of 16 floats each
+ * so a single-thread or 1-ULP float drift affects only 1/16th of compute tokens.
+ */
+export function quantizeComputeChunks(floats, chunkCount = 16) {
+  if (!floats || typeof floats.length !== 'number' || floats.length === 0 || chunkCount <= 0) {
+    return [];
+  }
+  const chunkSize = Math.floor(floats.length / chunkCount);
+  if (chunkSize <= 0) return [];
+
+  const chunks = [];
+  for (let c = 0; c < chunkCount; c++) {
+    const start = c * chunkSize;
+    const parts = [];
+    for (let i = 0; i < chunkSize; i++) {
+      const raw = floats[start + i];
+      if (!Number.isFinite(raw)) {
+        parts.push(Number.isNaN(raw) ? 'nan' : raw > 0 ? 'inf' : '-inf');
+      } else {
+        const normalized = Math.abs(raw) < 5e-5 ? 0 : raw;
+        parts.push(normalized.toFixed(4));
+      }
+    }
+    chunks.push(fnv1a32Ascii(parts.join(',')));
+  }
+  return chunks;
+}
+
+/**
+ * Probes WebGPU adapter metadata, capability hashes, atomic features/limits, and a WGSL compute signature.
  */
 export async function probeWebGPU() {
   if (!isBrowser || typeof navigator === 'undefined' || !navigator.gpu?.requestAdapter) {
@@ -77,6 +118,7 @@ export async function probeWebGPU() {
     for (const key of WEBGPU_LIMIT_KEYS) limits[key] = adapter.limits?.[key] ?? null;
 
     let computeHash = null;
+    let computeChunks = [];
     let computeMs = null;
     let sampleF32 = [];
     let computeError = '';
@@ -115,8 +157,10 @@ export async function probeWebGPU() {
       readBufferMapped = true;
       computeMs = +(performance.now() - startMs).toFixed(2);
       const raw = new Uint8Array(readBuffer.getMappedRange().slice(0));
+      const f32 = new Float32Array(raw.buffer);
       computeHash = fnv1a32(raw);
-      sampleF32 = Array.from(new Float32Array(raw.buffer).slice(0, 6), (value) => +value.toFixed(7));
+      computeChunks = quantizeComputeChunks(f32, 16);
+      sampleF32 = Array.from(f32.slice(0, 6), (value) => +value.toFixed(7));
       readBuffer.unmap();
       readBufferMapped = false;
     } catch (err) {
@@ -137,10 +181,13 @@ export async function probeWebGPU() {
       isFallback: Boolean(adapter.isFallbackAdapter ?? info?.isFallbackAdapter),
       subgroupMinSize: typeof info?.subgroupMinSize === 'number' ? info.subgroupMinSize : null,
       subgroupMaxSize: typeof info?.subgroupMaxSize === 'number' ? info.subgroupMaxSize : null,
+      features: featureNames,
       featuresHash: sliceHash(sha256Hex(featureNames.join(',')), 'head8'),
       featuresCount: featureNames.length,
+      limits,
       limitsHash: sliceHash(sha256Hex(JSON.stringify(limits)), 'head8'),
       computeHash,
+      computeChunks,
       computeMs,
       sampleF32,
       ...(computeError ? { error: computeError } : {}),
