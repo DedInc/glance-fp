@@ -121,7 +121,7 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
         const val = webgl.params[key];
         if (val == null) continue;
         const encoded = Array.isArray(val) ? val.join(',') : String(val);
-        tokens.push([`glp:${key}:${encoded}`, 1.5]);
+        tokens.push([`glp:${key}:${encoded}`, 1.6]);
       }
     }
 
@@ -140,27 +140,27 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
 
     if (!safeTraps.glNoise) {
       if (webgl.texSlice && !NON_CLEAN_GL_SLICE_RE.test(webgl.texSlice)) {
-        tokens.push([`gl_tex:${webgl.texSlice}`, 4]);
+        tokens.push([`gl_tex:${webgl.texSlice}`, 2]);
       }
       if (webgl.aluSlice && !NON_CLEAN_GL_SLICE_RE.test(webgl.aluSlice)) {
-        tokens.push([`gl_alu:${webgl.aluSlice}`, 4]);
+        tokens.push([`gl_alu:${webgl.aluSlice}`, 2]);
       }
     }
   }
 
   // 2. WebGPU atomic adapter info, features, limits, and 16 quantized compute chunks
   if (webgpu?.supported && !webgpu.isFallback && !hasWebGpuSpoof) {
-    if (webgpu.vendor) tokens.push([`wgpu_vendor:${webgpu.vendor}`, 2]);
-    if (webgpu.architecture) tokens.push([`wgpu_arch:${webgpu.architecture}`, 2]);
+    if (webgpu.vendor) tokens.push([`wgpu_vendor:${webgpu.vendor}`, 1]);
+    if (webgpu.architecture) tokens.push([`wgpu_arch:${webgpu.architecture}`, 1]);
     if (typeof webgpu.subgroupMinSize === 'number') {
-      tokens.push([`wgpu_sg_min:${webgpu.subgroupMinSize}`, 1]);
+      tokens.push([`wgpu_sg_min:${webgpu.subgroupMinSize}`, 0.5]);
     }
     if (typeof webgpu.subgroupMaxSize === 'number') {
-      tokens.push([`wgpu_sg_max:${webgpu.subgroupMaxSize}`, 1]);
+      tokens.push([`wgpu_sg_max:${webgpu.subgroupMaxSize}`, 0.5]);
     }
 
     if (Array.isArray(webgpu.features) && webgpu.features.length > 0) {
-      const featWeight = Math.min(1, 8 / webgpu.features.length);
+      const featWeight = Math.min(0.5, 4 / webgpu.features.length);
       for (const feat of webgpu.features) {
         if (feat) tokens.push([`wgpu_feat:${feat}`, featWeight]);
       }
@@ -169,18 +169,18 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
     if (webgpu.limits && typeof webgpu.limits === 'object') {
       for (const key of Object.keys(webgpu.limits)) {
         const val = webgpu.limits[key];
-        if (val != null) tokens.push([`wgpu_lim:${key}:${val}`, 1]);
+        if (val != null) tokens.push([`wgpu_lim:${key}:${val}`, 0.5]);
       }
     }
 
     if (Array.isArray(webgpu.computeChunks) && webgpu.computeChunks.length > 0) {
       for (let i = 0; i < webgpu.computeChunks.length; i++) {
         const chunk = webgpu.computeChunks[i];
-        if (chunk) tokens.push([`wgpu_c${i}:${chunk}`, 1]);
+        if (chunk) tokens.push([`wgpu_c${i}:${chunk}`, 0.5]);
       }
     }
     if (webgpu.computeHash) {
-      tokens.push([`wgpu_hash:${webgpu.computeHash}`, 2]);
+      tokens.push([`wgpu_hash:${webgpu.computeHash}`, 1]);
     }
   }
 
@@ -190,28 +190,28 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
       const ch = media[i];
       if (ch === '1' || ch === '2' || ch === '3') {
         const level = Number(ch);
-        if (level >= 1) tokens.push([`mc:${i}:>=1`, 0.6]);
-        if (level >= 2) tokens.push([`mc:${i}:>=2`, 0.6]);
-        if (level >= 3) tokens.push([`mc:${i}:>=3`, 0.6]);
+        if (level >= 1) tokens.push([`mc:${i}:>=1`, 0.85]);
+        if (level >= 2) tokens.push([`mc:${i}:>=2`, 0.85]);
+        if (level >= 3) tokens.push([`mc:${i}:>=3`, 0.85]);
       }
     }
   }
 
   // 4. Audio hardware specs (split sampleRate & maxChannels)
   if (audio && !audio.blocked && !audio.timedOut) {
-    if (audio.sampleRate > 0) tokens.push([`aud_sr:${audio.sampleRate}`, 4]);
+    if (audio.sampleRate > 0) tokens.push([`aud_sr:${audio.sampleRate}`, 3.5]);
     if (audio.maxChannels > 0 && !audio.noiseDetected) {
-      tokens.push([`aud_ch:${audio.maxChannels}`, 3]);
+      tokens.push([`aud_ch:${audio.maxChannels}`, 2.5]);
     }
   }
 
   // 5. CPU architecture, FMA, thermometer cores, and coarse cache ratio buckets
   if (cpu) {
-    if (cpu.arch) tokens.push([`cpu_arch:${cpu.arch}`, 6]);
-    tokens.push([`cpu_fma:${cpu.hasFma ? 1 : 0}`, 4]);
+    if (cpu.arch) tokens.push([`cpu_arch:${cpu.arch}`, 5.5]);
+    tokens.push([`cpu_fma:${cpu.hasFma ? 1 : 0}`, 3.5]);
     if (typeof cpu.cores === 'number' && cpu.cores > 0) {
       for (const threshold of CPU_CORE_THRESHOLDS) {
-        if (cpu.cores >= threshold) tokens.push([`cpu_cores:>=${threshold}`, 1]);
+        if (cpu.cores >= threshold) tokens.push([`cpu_cores:>=${threshold}`, 1.2]);
       }
     }
     if (cpu.cache && cpu.cache.runs > 0) {
@@ -224,13 +224,13 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
   // 6. Soft low-weight screen tokens (external monitor or resize won't break hash)
   const scr = env?.screen;
   if (Array.isArray(scr) && scr.length >= 9 && scr[0] > 0 && scr[1] > 0) {
-    if (scr[5]) tokens.push([`scr_gamut:${scr[5]}`, 1]);
-    if (scr[6]) tokens.push([`scr_hdr:${scr[6]}`, 1]);
+    if (scr[5]) tokens.push([`scr_gamut:${scr[5]}`, 1.2]);
+    if (scr[6]) tokens.push([`scr_hdr:${scr[6]}`, 1.2]);
     if (typeof scr[4] === 'number' && scr[4] > 0) {
-      tokens.push([`scr_dpr:${Math.round(scr[4] * 2) / 2}`, 1]);
+      tokens.push([`scr_dpr:${Math.round(scr[4] * 2) / 2}`, 1.2]);
     }
-    if (scr[8]) tokens.push([`scr_ptr:${scr[8]}`, 1]);
-    tokens.push([`scr_res:${scr[0]}x${scr[1]}`, 1]);
+    if (scr[8]) tokens.push([`scr_ptr:${scr[8]}`, 1.2]);
+    tokens.push([`scr_res:${scr[0]}x${scr[1]}`, 1.2]);
   }
 
   // 7. Installed user fonts (capped total weight 20, skipped under Canvas2D noise/block)
@@ -241,7 +241,7 @@ export function buildHwSimTokens({ webgl, webgpu, media, audio, cpu, env, fonts,
     !safeTraps.c2dNoise &&
     !safeTraps.c2dBlocked
   ) {
-    const fontWeight = Math.min(1, 20 / fonts.fonts.length);
+    const fontWeight = Math.min(1, Math.sqrt(15 / fonts.fonts.length));
     for (const fontName of fonts.fonts) {
       if (fontName) tokens.push([`font:${fontName}`, fontWeight]);
     }
