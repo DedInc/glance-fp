@@ -45,7 +45,7 @@ function makePrecision(highFloatBits = 23, medFloatBits = 23, lowIntBits = 0) {
   return { VERTEX_SHADER: { ...block }, FRAGMENT_SHADER: { ...block } };
 }
 
-// 14 realistic GPU hardware profiles across NVIDIA, AMD, Intel, Apple Silicon, Qualcomm, ARM Mali
+// 12 realistic GPU hardware profiles across NVIDIA, AMD, Intel, Apple Silicon, Qualcomm, ARM Mali
 const GPU_PROFILES = [
   {
     id: 'rtx3060', os: ['win', 'linux'], arch: 'x86-64', hasFma: true,

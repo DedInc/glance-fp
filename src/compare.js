@@ -96,7 +96,7 @@ function unwrapPayload(input) {
 
 /**
  * Compares two fingerprints (scan results, payloads, or tokens) along two independent axes:
- * 1. `hardware`: probability that both snapshots came from the exact same physical machine.
+ * 1. `hardware`: probability that both snapshots came from the same hardware/silicon stack.
  * 2. `link`: probability that both devices belong to the same household/user/hotspot session.
  */
 export function compare(localInput, remoteInput, options = {}) {
