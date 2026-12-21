@@ -95,7 +95,7 @@ const bands = payload.hsh ? simHashBands(payload.hsh, 8) : [];
 const result = compare(tokenA, tokenB);
 
 if (result.hardware.verdict === 'same_device') {
-  // Same physical machine across browsers or profiles
+  // Same hardware/silicon stack
 }
 
 if (result.link.verdict === 'linked') {
