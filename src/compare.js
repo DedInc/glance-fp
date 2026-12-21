@@ -1,4 +1,4 @@
-import { hammingHex64 } from './crypto.js';
+import { hammingHex, hammingHex64 } from './crypto.js';
 import { fuzzyIpSimilarity } from './fuzzy-ip.js';
 import { decodeToken } from './token.js';
 import { DEFAULT_CONFIG } from './config.js';
@@ -6,6 +6,8 @@ import { DEFAULT_CONFIG } from './config.js';
 const NON_CLEAN_GLS = new Set(['NOISED', 'BLOCKED', 'DISABLED', 'ERR']);
 const VALID_MEDIA_RE = /^[0-3x]{12}$/;
 const VALID_WGC_RE = /^[a-f0-9]{8}(?::[a-f0-9]{8}){2}$/i;
+const VALID_HSH_RE = /^[a-f0-9]{32}$/i;
+const VALID_SIM64_RE = /^[a-f0-9]{16}$/i;
 const HEVC_INDICES = [1, 5, 8, 10];
 const HEVC_INDEX_SET = new Set(HEVC_INDICES);
 
@@ -255,6 +257,29 @@ export function compare(localInput, remoteInput, options = {}) {
   );
   const simHashHamming = hammingHex64(local.sim, remote.sim);
 
+  let hwSimHashHamming = null;
+  let hwSimHashBits = 0;
+  let hwSimHashSignal = 0;
+  if (
+    typeof local.hsh === 'string' &&
+    typeof remote.hsh === 'string' &&
+    VALID_HSH_RE.test(local.hsh) &&
+    VALID_HSH_RE.test(remote.hsh)
+  ) {
+    hwSimHashHamming = hammingHex(local.hsh, remote.hsh);
+    hwSimHashBits = 128;
+    hwSimHashSignal = +(1 - hwSimHashHamming / 128).toFixed(3);
+  } else if (
+    typeof local.sim === 'string' &&
+    typeof remote.sim === 'string' &&
+    VALID_SIM64_RE.test(local.sim) &&
+    VALID_SIM64_RE.test(remote.sim)
+  ) {
+    hwSimHashHamming = hammingHex64(local.sim, remote.sim);
+    hwSimHashBits = 64;
+    hwSimHashSignal = +(1 - hwSimHashHamming / 64).toFixed(3);
+  }
+
   return {
     hardware: {
       score: hardwareScore,
@@ -277,6 +302,8 @@ export function compare(localInput, remoteInput, options = {}) {
       fuzzyIpHamming,
     },
     simHashHamming,
+    hwSimHashHamming,
+    hwSimHashBits,
     signals: {
       ip: ipSimilarity.exactIp ? 1 : ipSimilarity.rawSimilarity,
       network: local.asn && local.asn === remote.asn ? 1 : 0,
@@ -286,6 +313,7 @@ export function compare(localInput, remoteInput, options = {}) {
       gpuSilicon: gpuSiliconMatch ? 1 : 0,
       hardwareCore: hwcRatio,
       media: mediaRatio,
+      hwSimHash: hwSimHashSignal,
       webgl: bothGlDisabled
         ? 1
         : hasRealGl && glParamsMatch && glShadersMatch
