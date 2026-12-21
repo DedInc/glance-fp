@@ -422,11 +422,18 @@ rows.push(summarize('C: Twins (2x RTX 3060 Win11, diff cores/scr/fonts)', twinPa
 
 // Group D: Completely different machines (different GPU families)
 const diffPairs = [];
+const diffMeta = [];
 for (let i = 0; i < N; i++) {
   for (let tries = 0; tries < 5; tries++) {
     const j = Math.floor(rng() * N);
     if (profiles[i]._meta.gpuId !== profiles[j]._meta.gpuId) {
       diffPairs.push([hashes[i], hashes[j]]);
+      diffMeta.push({
+        a: profiles[i]._meta.gpuId,
+        b: profiles[j]._meta.gpuId,
+        dist: hammingHex(hashes[i], hashes[j]),
+        bandHit: shareAnyBand(hashes[i], hashes[j], 8),
+      });
       break;
     }
   }
@@ -434,3 +441,10 @@ for (let i = 0; i < N; i++) {
 rows.push(summarize('D: Different GPUs (e.g. RTX vs M2 vs Intel vs Adreno)', diffPairs));
 
 console.table(rows);
+
+const closestDiff = diffMeta
+  .filter((x) => x.bandHit || x.dist <= 24)
+  .sort((a, b) => a.dist - b.dist)
+  .slice(0, 10);
+console.log('\nClosest Group D pairs (bandHit or dist <= 24):');
+console.table(closestDiff);
