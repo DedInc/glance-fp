@@ -13,7 +13,10 @@ import {
   decodeToken,
   sha256Hex,
   computeSimHash64,
+  computeSimHash128,
+  hammingHex,
   hammingHex64,
+  simHashBands,
   fuzzyIpSimilarity,
 } from '../src/index.js';
 import { resolveConfig } from '../src/config.js';
@@ -23,6 +26,9 @@ import { toBase64Url, fromBase64Url, sliceHash } from '../src/crypto.js';
 import { normalizeGeo, probeNetwork } from '../src/probes/network.js';
 import { probeEnv } from '../src/probes/env.js';
 import { probeAudio } from '../src/probes/audio.js';
+import { probeFonts } from '../src/probes/fonts.js';
+import { quantizeComputeChunks } from '../src/probes/webgpu.js';
+import { buildHwSimTokens } from '../src/scanner.js';
 import { minifyJs } from '../scripts/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -986,4 +992,202 @@ test('dist bundles: ESM, CJS, UMD, minified CDN bundle, and d.ts all work', asyn
   assert.ok(minRes.token.startsWith('GFP1.'));
   assert.equal(sandbox.GlanceFP.compare(refToken, refToken).hardware.score, 100);
   assert.equal(sandbox.GlanceFP.compare(minRes, minRes.token).hardware.verdict, 'different');
+});
+
+test('crypto: computeSimHash128 determinism, fractional weights, bit balance, and empty guard', () => {
+  assert.equal(computeSimHash128([]), '0'.repeat(32));
+  assert.equal(computeSimHash128([['a', 0], ['b', -2], ['', 5]]), '0'.repeat(32));
+
+  const tokens = [
+    ['glp:MAX_TEXTURE_SIZE:16384', 1.5],
+    ['mc:0:>=1', 0.6],
+    ['mc:0:>=2', 0.6],
+    ['mc:0:>=3', 0.6],
+    ['cpu_arch:x86-64', 6],
+    ['aud_sr:48000', 4],
+  ];
+  const h1 = computeSimHash128(tokens);
+  const h2 = computeSimHash128([...tokens].reverse());
+  assert.equal(h1.length, 32);
+  assert.match(h1, /^[0-9a-f]{32}$/);
+  assert.equal(h1, h2);
+
+  // Fractional weights must not be truncated to 0
+  const fracOnly = computeSimHash128([['font:Inter', 0.25], ['font:Roboto', 0.25]]);
+  assert.notEqual(fracOnly, '0'.repeat(32));
+
+  // Bit balance check: popcount of 128-bit hash should stay well away from all-0 / all-1
+  const ones = hammingHex(h1, '0'.repeat(32));
+  assert.ok(ones >= 32 && ones <= 96, `expected balanced bits, got ${ones}/128`);
+});
+
+test('crypto: hammingHex validates hex inputs and simHashBands guarantees O(1) candidate recall', () => {
+  // Bug fix: non-hex characters must never return 0
+  assert.equal(hammingHex64('zzzzzzzzzzzzzzzz', '0000000000000000'), 64);
+  assert.equal(hammingHex('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', '0'.repeat(32)), 128);
+  assert.equal(hammingHex('a'.repeat(32), 'a'.repeat(16)), 128);
+
+  const base = computeSimHash128([
+    ['cpu_arch:arm64', 6],
+    ['glp:MAX_TEXTURE_SIZE:16384', 1.5],
+    ['aud_sr:48000', 4],
+  ]);
+  assert.equal(hammingHex(base, base), 0);
+  assert.equal(hammingHex(base.toUpperCase(), base), 0);
+
+  const bands = simHashBands(base, 8);
+  assert.equal(bands.length, 8);
+  assert.equal(bands.map((b) => b.split(':')[1]).join(''), base);
+  assert.throws(() => simHashBands(base, 5), RangeError);
+
+  // Flip up to 5 bits in 128-bit hash: pigeonhole principle guarantees >= 3 exact band matches out of 8
+  const flipHexBit = (hex, nibbleIndex, bitMask) => {
+    const val = parseInt(hex[nibbleIndex], 16) ^ bitMask;
+    return hex.slice(0, nibbleIndex) + val.toString(16) + hex.slice(nibbleIndex + 1);
+  };
+  let mutated = base;
+  for (let i = 0; i < 5; i++) mutated = flipHexBit(mutated, i * 4, 1);
+  assert.equal(hammingHex(base, mutated), 5);
+  const mutatedBands = new Set(simHashBands(mutated, 8));
+  const sharedBands = bands.filter((b) => mutatedBands.has(b));
+  assert.ok(sharedBands.length >= 3, `expected >=3 shared LSH bands, got ${sharedBands.length}`);
+});
+
+test('scanner: hwSimHash is invariant to IP/tz/language changes and resists single-signal avalanche', () => {
+  const baseProfile = {
+    webgl: {
+      supported: true,
+      params: {
+        MAX_TEXTURE_SIZE: 16384,
+        MAX_RENDERBUFFER_SIZE: 16384,
+        MAX_CUBE_MAP_TEXTURE_SIZE: 16384,
+        MAX_VERTEX_ATTRIBS: 16,
+        MAX_TEXTURE_IMAGE_UNITS: 16,
+        MAX_COMBINED_TEXTURE_IMAGE_UNITS: 32,
+        MAX_VIEWPORT_DIMS: [16384, 16384],
+        ALIASED_POINT_SIZE_RANGE: [1, 1024],
+        MAX_SAMPLES: 16,
+        MAX_3D_TEXTURE_SIZE: 2048,
+        MAX_ARRAY_TEXTURE_LAYERS: 2048,
+        MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: 200704,
+        MAX_VERTEX_UNIFORM_COMPONENTS: 16384,
+        MAX_FRAGMENT_UNIFORM_COMPONENTS: 16384,
+      },
+      precision: {
+        VERTEX_SHADER: { HIGH_FLOAT: [127, 127, 23], MEDIUM_FLOAT: [127, 127, 23] },
+        FRAGMENT_SHADER: { HIGH_FLOAT: [127, 127, 23], MEDIUM_FLOAT: [127, 127, 23] },
+      },
+      texSlice: '11223344',
+      aluSlice: '55667788',
+    },
+    webgpu: {
+      supported: true,
+      vendor: 'nvidia',
+      architecture: 'ampere',
+      isFallback: false,
+      subgroupMinSize: 32,
+      subgroupMaxSize: 32,
+      features: ['depth-clip-control', 'timestamp-query', 'texture-compression-bc'],
+      limits: { maxTextureDimension2D: 16384, maxBufferSize: 268435456 },
+      computeHash: 'aabbccdd',
+      computeChunks: Array.from({ length: 16 }, (_, i) => `000000${i.toString(16).padStart(2, '0')}`),
+    },
+    media: '333333333333',
+    audio: { sampleRate: 48000, maxChannels: 2, noiseDetected: false, blocked: false },
+    cpu: { arch: 'x86-64', hasFma: true, cores: 16, cache: { r96: 1.4, r256: 2.1, r4M: 5.2, runs: 3 } },
+    env: {
+      screen: [2560, 1440, 1400, 24, 1, 'p3', 'standard', 'no-pref', 'fine'],
+      tz: 'Europe/Berlin',
+      tzOff: -60,
+      baseLangs: ['de', 'en'],
+    },
+    fonts: { supported: true, fonts: ['Arial', 'Calibri', 'Consolas', 'Inter', 'Segoe UI'], count: 5, hash: 'deadbeef' },
+    traps: { glBlocked: false, glNoise: false, c2dNoise: false, c2dBlocked: false },
+    flags: [],
+  };
+
+  const hashA = computeSimHash128(buildHwSimTokens(baseProfile));
+
+  // Change timezone, languages, and simulate different network: hwSimHash must be 100% identical
+  const vpnProfile = {
+    ...baseProfile,
+    env: { ...baseProfile.env, tz: 'America/New_York', tzOff: 300, baseLangs: ['es', 'fr'] },
+  };
+  const hashVpn = computeSimHash128(buildHwSimTokens(vpnProfile));
+  assert.equal(hammingHex(hashA, hashVpn), 0);
+
+  // Spoof 1 of 14 WebGL params (MAX_SAMPLES: 16 -> 8): minimal Hamming shift
+  const spoofedGl = {
+    ...baseProfile,
+    webgl: { ...baseProfile.webgl, params: { ...baseProfile.webgl.params, MAX_SAMPLES: 8 } },
+  };
+  const dGl = hammingHex(hashA, computeSimHash128(buildHwSimTokens(spoofedGl)));
+  assert.ok(dGl < 12, `expected tiny Hamming diff on 1/14 WebGL param spoof, got ${dGl}/128`);
+
+  // Media thermometer: 3 -> 2 on 1 codec preserves 2/3 of that codec's tokens
+  const tokensBase = new Set(buildHwSimTokens(baseProfile).map(([t]) => t));
+  const tokensMedia = new Set(buildHwSimTokens({ ...baseProfile, media: '233333333333' }).map(([t]) => t));
+  assert.ok(tokensBase.has('mc:0:>=1') && tokensMedia.has('mc:0:>=1'));
+  assert.ok(tokensBase.has('mc:0:>=2') && tokensMedia.has('mc:0:>=2'));
+  assert.ok(tokensBase.has('mc:0:>=3') && !tokensMedia.has('mc:0:>=3'));
+  const dMedia = hammingHex(hashA, computeSimHash128(buildHwSimTokens({ ...baseProfile, media: '233333333333' })));
+  assert.ok(dMedia < 10, `expected tiny Hamming diff on 1 codec 3->2 drop, got ${dMedia}/128`);
+
+  // Noise guards: c2dNoise drops font tokens, glNoise drops gl_tex/gl_alu, WEBGPU_SPOOF drops wgpu_*
+  const noisyTokens = buildHwSimTokens({
+    ...baseProfile,
+    traps: { glBlocked: false, glNoise: true, c2dNoise: true, c2dBlocked: false },
+    flags: [{ code: 'WEBGPU_SPOOF', level: 'error', message: 'spoof' }],
+  }).map(([t]) => t);
+  assert.ok(!noisyTokens.some((t) => t.startsWith('font:')));
+  assert.ok(!noisyTokens.some((t) => t.startsWith('gl_tex:') || t.startsWith('gl_alu:')));
+  assert.ok(!noisyTokens.some((t) => t.startsWith('wgpu_')));
+});
+
+test('webgpu: quantizeComputeChunks isolates 1-float drift to 1 of 16 chunks', () => {
+  const bufA = new Float32Array(256);
+  for (let i = 0; i < 256; i++) bufA[i] = Math.sin(i * 0.13) * 2.5;
+  const bufB = new Float32Array(bufA);
+  bufB[42] += 0.01; // Perturb 1 float in chunk #2
+
+  const chunksA = quantizeComputeChunks(bufA, 16);
+  const chunksB = quantizeComputeChunks(bufB, 16);
+  assert.equal(chunksA.length, 16);
+  assert.equal(chunksB.length, 16);
+
+  let diffCount = 0;
+  for (let i = 0; i < 16; i++) {
+    if (chunksA[i] !== chunksB[i]) diffCount++;
+  }
+  assert.equal(diffCount, 1);
+
+  // Sub-quantization noise (1e-6) is absorbed cleanly by toFixed(4)
+  const bufMicro = new Float32Array(bufA);
+  bufMicro[42] += 1e-6;
+  assert.deepEqual(quantizeComputeChunks(bufMicro, 16), chunksA);
+});
+
+test('fonts: probeFonts is SSR/Node-safe and returns empty result without DOM', () => {
+  const res = probeFonts();
+  assert.equal(res.supported, false);
+  assert.deepEqual(res.fonts, []);
+  assert.equal(res.count, 0);
+  assert.equal(res.hash, null);
+});
+
+test('compare: supports 128-bit hwSimHash and falls back cleanly on v1.1.0 tokens', () => {
+  const hshA = computeSimHash128([['cpu_arch:x86-64', 6], ['aud_sr:48000', 4]]);
+  const pV111A = makePayload({ hsh: hshA });
+  const pV111B = makePayload({ hsh: hshA, ipv4: '8.8.8.8', tzOff: 300 });
+  const cmp111 = compare(pV111A, pV111B);
+  assert.equal(cmp111.hwSimHashBits, 128);
+  assert.equal(cmp111.hwSimHashHamming, 0);
+  assert.equal(cmp111.signals.hwSimHash, 1);
+
+  // Mixed v1.1.1 + v1.1.0 (no hsh) falls back to 64-bit simHash without throwing
+  const pV110 = makePayload();
+  const cmpMixed = compare(pV111A, pV110);
+  assert.equal(cmpMixed.hwSimHashBits, 64);
+  assert.equal(cmpMixed.hwSimHashHamming, 0);
+  assert.equal(cmpMixed.hardware.score, 100);
 });
